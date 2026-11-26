@@ -1,0 +1,150 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: channelmaster
+  namespace: channelmaster
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: channelmaster
+  template:
+    metadata:
+      labels:
+        app: channelmaster
+    spec:
+      serviceAccountName: channelmaster
+      containers:
+        - name: channelmaster
+          image: tt-channelmaster:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: WORKDIR_BASE
+              value: /app/agents
+            - name: OPENBAO_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: channelmaster-config
+                  key: OPENBAO_ADDR
+                  optional: true
+            # Git identity for the agents' commits; docker/entrypoint.sh
+            # has a default for each.
+            - name: CHANNELMASTER_GIT_USER_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: channelmaster-config
+                  key: CHANNELMASTER_GIT_USER_NAME
+                  optional: true
+            - name: CHANNELMASTER_GIT_USER_EMAIL
+              valueFrom:
+                configMapKeyRef:
+                  name: channelmaster-config
+                  key: CHANNELMASTER_GIT_USER_EMAIL
+                  optional: true
+          # Env-mode deploys populate agent-tokens with TT_TOKEN_<ROLE>=<value>
+          # literals; envFrom exposes them as env vars to channelmaster.
+          # OpenBao-mode deploys don't create the Secret — `optional: true`
+          # makes that path silent instead of crashing the pod.
+          envFrom:
+            - secretRef:
+                name: agent-tokens
+                optional: true
+          securityContext:
+            runAsNonRoot: false
+          volumeMounts:
+            - name: config
+              mountPath: /app/config/channelmaster.yaml
+              subPath: channelmaster.yaml
+            - name: workdirs
+              mountPath: /app/agents
+            - name: claude-config
+              mountPath: /home/claude/.claude
+            - name: logs
+              mountPath: /app/logs
+            - name: mcp-server
+              mountPath: /opt/toptic-mcp
+            - name: ssh-keys
+              mountPath: /tmp/.ssh-keys
+              readOnly: true
+            - name: git-credentials
+              mountPath: /tmp/.git-credentials
+              readOnly: true
+            - name: bus-sockets
+              mountPath: /run/channelmaster
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 4000m
+              memory: 8Gi
+      volumes:
+        - name: config
+          configMap:
+            name: channelmaster-config
+        - name: mcp-server
+          configMap:
+            name: toptic-mcp
+        - name: ssh-keys
+          secret:
+            secretName: git-ssh-keys
+        - name: git-credentials
+          secret:
+            secretName: git-credentials
+            optional: true
+        - name: workdirs
+          persistentVolumeClaim:
+            claimName: channelmaster-workdirs
+        - name: claude-config
+          persistentVolumeClaim:
+            claimName: channelmaster-claude-config
+        - name: logs
+          persistentVolumeClaim:
+            claimName: channelmaster-logs
+        - name: bus-sockets
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: channelmaster-workdirs
+  namespace: channelmaster
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: channelmaster-claude-config
+  namespace: channelmaster
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: channelmaster-logs
+  namespace: channelmaster
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: channelmaster
+  namespace: channelmaster

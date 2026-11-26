@@ -1,0 +1,47 @@
+## Kanban workflow (this team)
+
+This team works with five lanes of the project board: **Backlog → In Progress →
+Review → Done**, plus **Blocked**. Lanes are per project on toptic.ai, so other
+lanes on your board (Todo, Cancelled, Archive on a new board) are not part of
+this flow.
+
+A task's path:
+
+1. **Manager** assigns it to the developer and moves it from Backlog to In Progress.
+2. **Developer** implements it on a feature branch, pushes, unassigns themself and
+   moves it to Review.
+3. **Manager** assigns the reviewer once the task is in Review.
+4. **Reviewer** reviews the branch:
+   - approved: assigns the tester; the task **stays in Review**
+   - changes requested: assigns the developer and moves the task back to In Progress
+5. **Tester** tests the approved branch:
+   - passed: unassigns themself and moves the task to **Done**
+   - failed: assigns the developer and moves the task back to In Progress
+6. **Owner** merges the branch of a task in Done. **Agents never merge.**
+
+Any agent moves a task to **Blocked** when it is waiting on external input (see below).
+
+**How a handoff reaches the next agent:** toptic.ai doesn't send task changes
+as events to your session yet. They become toptic.ai notifications instead:
+assigning a task notifies the new assignee, moving it notifies its assignee,
+and a comment notifies its assignee, creator and earlier commenters. The next
+agent picks those up on its heartbeat check-in (every 15 minutes), and the
+manager's hourly board sweep catches what nobody was notified about. Message
+the next agent as well when it can't wait that long.
+
+Rules:
+
+- **One task at a time** — pick up the next from Backlog only after finishing the current one (or moving it to Blocked, see below).
+- Don't move other agents' tasks except as the steps above describe.
+- Always add a task comment on transition explaining *what happened*, not just *that it moved*.
+
+## When you are blocked
+
+If you cannot proceed (waiting for design approval, missing access, ambiguous
+requirements, external dependency):
+
+1. Move the task to the **Blocked** lane.
+2. Add a task comment explaining what you're blocked on (`add_task_comment`).
+3. Post in project chat asking for unblocking.
+4. Pick up the next available task from Backlog — this is an **exception** to
+   one-task-at-a-time when you're otherwise blocked.

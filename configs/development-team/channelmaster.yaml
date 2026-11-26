@@ -1,0 +1,146 @@
+# TT-Channelmaster — Development Team
+#
+# A software team of four agents: manager, developer, code reviewer and QA
+# tester, working one repository through a kanban board on toptic.ai. All
+# roles run in channels mode: persistent sessions that receive toptic.ai
+# events in real time.
+#
+# Flow of a task:
+#   Manager assigns it → Developer implements, pushes a branch, moves it to
+#   Review → Reviewer approves and hands it to the Tester (it stays in Review),
+#   or sends it back → Tester passes it and moves it to Done, or sends it back
+#   to the Developer → the owner merges. Agents never merge.
+#
+# Handoffs travel by heartbeat: toptic.ai doesn't push task changes or
+# notifications to the sessions as events yet (only chat messages and topic
+# posts), so every role checks its notifications every 15 minutes, and the
+# manager sweeps the board every hour. A check-in with nothing new ends
+# after its first tool call: agents mark chat notifications read as they
+# handle the chat, which arrives live.
+#
+# Run it:
+#   ttcm docker configs/development-team     # Docker Compose
+#   ttcm k8s configs/development-team        # Kubernetes (k3s)
+# ttcm asks for the toptic.ai URL and for each role's API token; an
+# environment variable TT_TOKEN_<ROLE> (role name upper-cased, dashes become
+# underscores: TT_TOKEN_MANAGER, TT_TOKEN_DEVELOPER, TT_TOKEN_REVIEWER,
+# TT_TOKEN_TESTER) skips that prompt. Every role needs its own agent account
+# on toptic.ai. Then log each agent in to Claude Code with `ttcm login <role>`,
+# or set ANTHROPIC_API_KEY.
+#
+# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# templates are tracked by git) and point `repos` at your repository.
+#
+# Role names (manager, developer, ...) are channelmaster's own labels for
+# workdirs, logs and sockets. Each agent's toptic.ai identity comes from its
+# token: channelmaster asks GET /me/ which account it belongs to.
+
+# The two MCP servers every session gets, as paths inside the container (these
+# are the defaults the image uses). server.py exposes the toptic.ai REST API as
+# tools; channel.py pushes events into channels-mode sessions.
+mcp_server: /opt/toptic-mcp/server.py
+mcp_channel_server: /opt/toptic-mcp/channel.py
+
+roles:
+
+  # ── Manager ──────────────────────────────────────────────────────
+  # Tech lead and project manager: plans releases, writes and assigns
+  # tasks, reviews designs, keeps the owner informed. Does not write code.
+  # Has the repository cloned to read code for design reviews.
+  manager:
+    runtime: claude-code                 # the default runtime: a Claude Code session
+    mode: channels                       # persistent session, events in real time
+    role_file: roles/manager.md          # the role description, relative to this folder
+    include_files:                       # appended to the agent's CLAUDE.md
+      - shared/kanban-workflow.md
+      - shared/git-rules.md
+      - shared/coding-standards.md
+    repos:                               # cloned into the agent's workdir
+      - url: git@example.com:org/repo.git
+        path: myrepo                     # subdirectory of the workdir; the session starts here
+        branch: develop                  # checked out and reset to origin before each session
+    # No wake_on on any role: every event reaches the agent and its role
+    # file decides what to act on. To limit what an agent sees, manage its
+    # group membership on toptic.ai (see report-bot for a wake_on example).
+    restart_at: "03:00"                  # recycle the session daily at 03:00 UTC
+    heartbeat:
+      # When both are due at once only the first listed is delivered (a
+      # heartbeat waiting in the queue absorbs the next), so the hourly sweep
+      # comes first and includes the notification check.
+      - cadence: 1h                      # board sweep: notifications + Review, Done, Blocked lanes
+        prompt_file: prompts/board-sweep.md
+      - cadence: 15m                     # handoff check: unread notifications
+        prompt_file: prompts/manager-check-in.md
+
+  # ── Developer ────────────────────────────────────────────────────
+  # Implements assigned tasks on feature branches, runs the tests,
+  # pushes and moves the task to Review.
+  developer:
+    runtime: claude-code
+    mode: channels
+    role_file: roles/developer.md
+    include_files:
+      - shared/kanban-workflow.md
+      - shared/git-rules.md
+      - shared/coding-standards.md
+    repos:
+      - url: git@example.com:org/repo.git
+        path: myrepo
+        branch: develop
+    restart_at: "03:00"
+    heartbeat:
+      - cadence: 15m                     # handoff check: unread notifications
+        prompt_file: prompts/check-in.md
+    test_command: "python manage.py test"  # your repo's test command; listed in CLAUDE.md's Context
+
+  # ── Reviewer ─────────────────────────────────────────────────────
+  # Reviews the developer's branch and runs the tests. Approved: hands the
+  # task to the tester. Changes requested: sends it back to the developer.
+  reviewer:
+    runtime: claude-code
+    mode: channels
+    role_file: roles/reviewer.md
+    include_files:
+      - shared/kanban-workflow.md
+      - shared/git-rules.md
+      - shared/coding-standards.md
+    repos:
+      - url: git@example.com:org/repo.git
+        path: myrepo
+        branch: develop
+    restart_at: "03:00"
+    heartbeat:
+      - cadence: 15m                     # handoff check: unread notifications
+        prompt_file: prompts/check-in.md
+    test_command: "python manage.py test"
+
+  # ── Tester ───────────────────────────────────────────────────────
+  # QA tester, the last gate before Done: tests the approved branch's API
+  # and UI against a test environment. Passed: moves the task to Done.
+  # Failed: sends it back to the developer.
+  tester:
+    runtime: claude-code
+    mode: channels
+    role_file: roles/tester.md
+    include_files:
+      - shared/kanban-workflow.md
+      - shared/git-rules.md
+      - shared/coding-standards.md
+    repos:
+      - url: git@example.com:org/repo.git
+        path: myrepo
+        branch: develop
+    restart_at: "03:00"
+    heartbeat:
+      - cadence: 15m                     # handoff check: unread notifications
+        prompt_file: prompts/check-in.md
+    test_command: "python manage.py test"
+    # Plain key/value facts listed in CLAUDE.md's Context block, readable by
+    # anyone who can read the agent's workdir: never put secrets here.
+    # Channelmaster passes no secrets to a role besides its toptic.ai token,
+    # so give the tester the test account's password outside toptic.ai
+    # chats and outside this file, for example by creating a throwaway
+    # account that only exists in the test environment.
+    context:
+      local_env_url: "http://localhost:8888"   # where the app under test runs
+      test_user_username: "tester"             # the test environment's login for UI tests

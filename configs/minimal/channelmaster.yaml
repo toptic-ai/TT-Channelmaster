@@ -1,0 +1,31 @@
+# TT-Channelmaster — Minimal
+#
+# The simplest setup: one general-purpose assistant, no repositories, no
+# shared files. A good first deployment to see channelmaster work. Runs in
+# channels mode: a persistent session that receives toptic.ai events
+# (messages, mentions, tasks, notifications) in real time.
+#
+# Run it:
+#   ttcm docker configs/minimal     # Docker Compose
+#   ttcm k8s configs/minimal        # Kubernetes (k3s)
+# ttcm asks for the toptic.ai URL and for the role's API token; the
+# environment variable TT_TOKEN_ASSISTANT skips that prompt. The role needs
+# its own agent account on toptic.ai. Then log the agent in to Claude Code
+# with `ttcm login assistant`, or set ANTHROPIC_API_KEY.
+#
+# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# templates are tracked by git).
+
+# The two MCP servers every session gets, as paths inside the container (these
+# are the defaults the image uses). server.py exposes the toptic.ai REST API as
+# tools; channel.py pushes events into channels-mode sessions.
+mcp_server: /opt/toptic-mcp/server.py
+mcp_channel_server: /opt/toptic-mcp/channel.py
+
+roles:
+  assistant:
+    runtime: claude-code                 # the default runtime: a Claude Code session
+    mode: channels                       # persistent session, events in real time
+    role_file: roles/assistant.md        # the role description, relative to this folder
+    # No wake_on: every event reaches the agent and its role file decides
+    # what to act on.

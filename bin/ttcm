@@ -1,0 +1,534 @@
+#!/bin/bash
+# ttcm — tt-channelmaster CLI
+#
+# Thin wrapper over deploy/*.sh and the running backends (docker / k8s).
+# Auto-detects which backend a profile is running in so day-to-day commands
+# (`logs`, `attach`, `shell`, `stop`) don't require you to remember.
+#
+# Install:
+#   ln -s "$(pwd)/bin/ttcm" ~/.local/bin/ttcm
+#
+# Requires: bash 4+, python3, docker or kubectl depending on backend.
+set -euo pipefail
+
+# Resolve the repo root via the symlink-aware script location.
+_TTCM_SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+TTCM_REPO_ROOT="$(cd "$(dirname "$_TTCM_SELF")/.." && pwd)"
+TTCM_NAMESPACE="channelmaster"
+
+# ── Colors ───────────────────────────────────────────────────────────────────
+
+if [ -t 1 ]; then
+    G='\033[0;32m'; Y='\033[0;33m'; R='\033[0;31m'; C='\033[0;36m'
+    B='\033[1m'; DIM='\033[2m'; D='\033[0m'
+else
+    G=''; Y=''; R=''; C=''; B=''; DIM=''; D=''
+fi
+
+_err() { echo -e "${R}error:${D} $*" >&2; }
+_info() { echo -e "${DIM}·${D} $*" >&2; }
+
+# ── Backend detection ────────────────────────────────────────────────────────
+
+# Prints one profile name per line for every docker compose project matching
+# ttcm-<profile> with a currently-running channelmaster container.
+_docker_profiles() {
+    command -v docker >/dev/null 2>&1 || return 0
+    docker ps --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null |
+        grep '^ttcm-' |
+        sed 's/^ttcm-//' |
+        sort -u
+}
+
+# Prints one profile name per line for every channelmaster deployment in the
+# default namespace. Matches any Deployment named `<profile>-channelmaster`.
+_k8s_profiles() {
+    command -v kubectl >/dev/null 2>&1 || return 0
+    kubectl -n "$TTCM_NAMESPACE" get deploy -o name 2>/dev/null |
+        sed 's|^deployment.apps/||' |
+        awk -F- '/-channelmaster$/ { sub(/-channelmaster$/,""); print }' |
+        sort -u
+}
+
+# Resolve (BACKEND, PROFILE) given an optional --profile flag and optional
+# explicit backend subcommand. Exits non-zero with a clear error if nothing
+# matches or multiple profiles exist and the caller didn't say which.
+#
+# Globals set: BACKEND (docker|k8s), PROFILE.
+_resolve_backend_and_profile() {
+    local explicit_backend="${1:-}"     # "docker", "k8s", or "" for auto
+    local explicit_profile="${2:-}"     # profile name or ""
+
+    local docker_list k8s_list
+    mapfile -t docker_list < <(_docker_profiles)
+    mapfile -t k8s_list < <(_k8s_profiles)
+
+    if [ -n "$explicit_backend" ]; then
+        BACKEND="$explicit_backend"
+        local profiles=()
+        if [ "$BACKEND" = "docker" ]; then profiles=("${docker_list[@]}")
+        else profiles=("${k8s_list[@]}")
+        fi
+        if [ -n "$explicit_profile" ]; then
+            PROFILE="$explicit_profile"
+            return
+        fi
+        if [ "${#profiles[@]}" -eq 0 ]; then
+            _err "no ${BACKEND} channelmaster deployment found. Run 'ttcm ${BACKEND}' first."
+            exit 1
+        fi
+        if [ "${#profiles[@]}" -gt 1 ]; then
+            _err "multiple ${BACKEND} profiles running: ${profiles[*]}. Use --profile NAME."
+            exit 1
+        fi
+        PROFILE="${profiles[0]}"
+        return
+    fi
+
+    # Auto-detect backend from what's actually running.
+    local have_docker=0 have_k8s=0
+    [ "${#docker_list[@]}" -gt 0 ] && have_docker=1
+    [ "${#k8s_list[@]}" -gt 0 ] && have_k8s=1
+
+    if [ "$have_docker" -eq 0 ] && [ "$have_k8s" -eq 0 ]; then
+        _err "no channelmaster deployment found. Run 'ttcm docker' or 'ttcm k8s' first."
+        exit 1
+    fi
+
+    # If the user asked for a specific profile, pick the backend that has it.
+    if [ -n "$explicit_profile" ]; then
+        local in_docker=0 in_k8s=0
+        local p
+        for p in "${docker_list[@]}"; do [ "$p" = "$explicit_profile" ] && in_docker=1; done
+        for p in "${k8s_list[@]}"; do [ "$p" = "$explicit_profile" ] && in_k8s=1; done
+        if [ "$in_docker" -eq 1 ] && [ "$in_k8s" -eq 1 ]; then
+            _info "profile '${explicit_profile}' runs on both docker and k8s — preferring docker (use 'ttcm k8s <cmd>' to override)"
+            BACKEND="docker"
+        elif [ "$in_docker" -eq 1 ]; then
+            BACKEND="docker"
+        elif [ "$in_k8s" -eq 1 ]; then
+            BACKEND="k8s"
+        else
+            _err "profile '${explicit_profile}' not found in any running backend."
+            exit 1
+        fi
+        PROFILE="$explicit_profile"
+        return
+    fi
+
+    if [ "$have_docker" -eq 1 ] && [ "$have_k8s" -eq 1 ]; then
+        _info "both docker and k8s have channelmaster running — preferring docker (use 'ttcm k8s <cmd>' to override)"
+        BACKEND="docker"
+    elif [ "$have_docker" -eq 1 ]; then
+        BACKEND="docker"
+    else
+        BACKEND="k8s"
+    fi
+
+    local profiles=()
+    if [ "$BACKEND" = "docker" ]; then profiles=("${docker_list[@]}")
+    else profiles=("${k8s_list[@]}")
+    fi
+
+    if [ "${#profiles[@]}" -gt 1 ]; then
+        _err "multiple ${BACKEND} profiles running: ${profiles[*]}. Use --profile NAME."
+        exit 1
+    fi
+    PROFILE="${profiles[0]}"
+}
+
+# ── Deploy commands ──────────────────────────────────────────────────────────
+
+cmd_docker() {
+    local config="" mount="" profile=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --mount) mount="$2"; shift 2 ;;
+            --mount=*) mount="${1#*=}"; shift ;;
+            --profile) profile="$2"; shift 2 ;;
+            --profile=*) profile="${1#*=}"; shift ;;
+            -h|--help) _help_docker; return 0 ;;
+            -*) _err "unknown flag: $1"; exit 2 ;;
+            *) if [ -z "$config" ]; then config="$1"; else _err "unexpected arg: $1"; exit 2; fi; shift ;;
+        esac
+    done
+    local env_args=()
+    [ -n "$profile" ] && env_args+=("TTCM_PROFILE=$profile")
+    [ -n "$mount" ] && env_args+=("PROJECT_MOUNT=$mount")
+    env "${env_args[@]}" bash "${TTCM_REPO_ROOT}/deploy/docker.sh" ${config:+"$config"}
+}
+
+cmd_k8s() {
+    local config="" mount="" profile=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --mount|--mount=*)
+                _err "--mount is docker-only. For k8s, populate a PVC with your project (see docs)."
+                exit 2 ;;
+            --profile) profile="$2"; shift 2 ;;
+            --profile=*) profile="${1#*=}"; shift ;;
+            -h|--help) _help_k8s; return 0 ;;
+            -*) _err "unknown flag: $1"; exit 2 ;;
+            *) if [ -z "$config" ]; then config="$1"; else _err "unexpected arg: $1"; exit 2; fi; shift ;;
+        esac
+    done
+    local env_args=()
+    [ -n "$profile" ] && env_args+=("TTCM_PROFILE=$profile")
+    env "${env_args[@]}" bash "${TTCM_REPO_ROOT}/deploy/k8s.sh" ${config:+"$config"}
+}
+
+# ── Observe commands ─────────────────────────────────────────────────────────
+
+# Optional --backend docker|k8s and --profile NAME parsing shared by observe
+# commands. Sets BACKEND_OVERRIDE and PROFILE_OVERRIDE (possibly empty).
+_parse_observe_flags() {
+    BACKEND_OVERRIDE=""
+    PROFILE_OVERRIDE=""
+    EXTRA_ARGS=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --backend) BACKEND_OVERRIDE="$2"; shift 2 ;;
+            --backend=*) BACKEND_OVERRIDE="${1#*=}"; shift ;;
+            --profile) PROFILE_OVERRIDE="$2"; shift 2 ;;
+            --profile=*) PROFILE_OVERRIDE="${1#*=}"; shift ;;
+            *) EXTRA_ARGS+=("$1"); shift ;;
+        esac
+    done
+}
+
+# Shortcut: `ttcm docker logs` or `ttcm k8s logs` passes through to the
+# observe command with BACKEND_OVERRIDE preset.
+_subcmd_passthrough() {
+    local backend="$1"; shift
+    case "${1:-}" in
+        logs|attach|shell|login|restart|stop|status)
+            local cmd="$1"; shift
+            BACKEND_OVERRIDE="$backend"
+            PROFILE_OVERRIDE=""
+            EXTRA_ARGS=("$@")
+            # Re-parse in case user passed --profile after the subcmd
+            _parse_observe_flags "${EXTRA_ARGS[@]}"
+            BACKEND_OVERRIDE="$backend"  # preserve backend from subcmd form
+            "cmd_${cmd}_impl"
+            ;;
+        *)
+            _err "'$1' is not a valid '$backend' subcommand. Try: logs, attach, shell, login, stop, status."
+            exit 2 ;;
+    esac
+}
+
+cmd_logs() {
+    _parse_observe_flags "$@"
+    cmd_logs_impl
+}
+cmd_logs_impl() {
+    _resolve_backend_and_profile "$BACKEND_OVERRIDE" "$PROFILE_OVERRIDE"
+    if [ "$BACKEND" = "docker" ]; then
+        exec docker compose -p "ttcm-${PROFILE}" logs "${EXTRA_ARGS[@]}"
+    else
+        exec kubectl -n "$TTCM_NAMESPACE" logs "deploy/${PROFILE}-channelmaster" "${EXTRA_ARGS[@]}"
+    fi
+}
+
+cmd_attach() {
+    _parse_observe_flags "$@"
+    cmd_attach_impl
+}
+cmd_attach_impl() {
+    _resolve_backend_and_profile "$BACKEND_OVERRIDE" "$PROFILE_OVERRIDE"
+    # First positional is the role name — attach to cm-<role>. Required
+    # when the deployment has more than one agent; bare `tmux attach`
+    # picks "latest-active" which is non-deterministic with multiple panes.
+    local tmux_args=()
+    if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+        local role="${EXTRA_ARGS[0]}"
+        tmux_args=(-t "cm-${role}")
+        if [ "${#EXTRA_ARGS[@]}" -gt 1 ]; then
+            tmux_args+=("${EXTRA_ARGS[@]:1}")
+        fi
+    fi
+    echo -e "  ${Y}!${D} Attaching to live tmux pane."
+    echo -e "    ${B}Ctrl-b d${D}   detach (leave the agent running)"
+    echo -e "    ${B}Ctrl-c${D}     ${R}sends SIGINT to the agent${D} — will kill claude and trigger a respawn"
+    echo ""
+    if [ "$BACKEND" = "docker" ]; then
+        exec docker compose -p "ttcm-${PROFILE}" exec channelmaster gosu claude tmux attach "${tmux_args[@]}"
+    else
+        exec kubectl -n "$TTCM_NAMESPACE" exec -it "deploy/${PROFILE}-channelmaster" -- \
+            gosu claude tmux attach "${tmux_args[@]}"
+    fi
+}
+
+cmd_shell() {
+    _parse_observe_flags "$@"
+    cmd_shell_impl
+}
+cmd_shell_impl() {
+    _resolve_backend_and_profile "$BACKEND_OVERRIDE" "$PROFILE_OVERRIDE"
+    if [ "$BACKEND" = "docker" ]; then
+        exec docker compose -p "ttcm-${PROFILE}" exec channelmaster bash
+    else
+        exec kubectl -n "$TTCM_NAMESPACE" exec -it "deploy/${PROFILE}-channelmaster" -- bash
+    fi
+}
+
+cmd_login() {
+    _parse_observe_flags "$@"
+    cmd_login_impl
+}
+cmd_login_impl() {
+    _resolve_backend_and_profile "$BACKEND_OVERRIDE" "$PROFILE_OVERRIDE"
+    # First positional is the role name. When set, log in to that agent's
+    # per-agent CLAUDE_CONFIG_DIR so credentials land in the right place.
+    # Without a role arg, logs into the ambient ~/.claude/ (useful only for
+    # single-agent deployments or debugging).
+    local role=""
+    if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+        role="${EXTRA_ARGS[0]}"
+    fi
+    # HOME inside the container is /home/claude (set by gosu).
+    local agent_cfg_env=()
+    if [ -n "$role" ]; then
+        agent_cfg_env=(env "CLAUDE_CONFIG_DIR=/home/claude/.claude/agents/${role}")
+    fi
+    if [ "$BACKEND" = "docker" ]; then
+        exec docker compose -p "ttcm-${PROFILE}" exec channelmaster \
+            gosu claude "${agent_cfg_env[@]}" claude login
+    else
+        exec kubectl -n "$TTCM_NAMESPACE" exec -it "deploy/${PROFILE}-channelmaster" -- \
+            gosu claude "${agent_cfg_env[@]}" claude login
+    fi
+}
+
+cmd_restart() {
+    _parse_observe_flags "$@"
+    cmd_restart_impl
+}
+cmd_restart_impl() {
+    _resolve_backend_and_profile "$BACKEND_OVERRIDE" "$PROFILE_OVERRIDE"
+    # Rollout-only restart — PVCs (per-agent credentials, agent memory,
+    # workdirs) survive. Use this for code reloads, not config changes;
+    # for config changes, re-run `ttcm k8s` / `ttcm docker`.
+    if [ "$BACKEND" = "docker" ]; then
+        exec docker compose -p "ttcm-${PROFILE}" restart
+    else
+        kubectl -n "$TTCM_NAMESPACE" rollout restart "deployment/${PROFILE}-channelmaster"
+        exec kubectl -n "$TTCM_NAMESPACE" rollout status "deployment/${PROFILE}-channelmaster" --timeout=120s
+    fi
+}
+
+cmd_stop() {
+    _parse_observe_flags "$@"
+    cmd_stop_impl
+}
+cmd_stop_impl() {
+    _resolve_backend_and_profile "$BACKEND_OVERRIDE" "$PROFILE_OVERRIDE"
+    if [ "$BACKEND" = "docker" ]; then
+        docker compose -p "ttcm-${PROFILE}" down
+    else
+        local overlay="${TTCM_REPO_ROOT}/k8s/overlays/${PROFILE}"
+        if [ -d "$overlay" ]; then
+            kubectl delete -k "$overlay"
+        else
+            # Overlay folder gone — fall back to label selector.
+            _info "overlay k8s/overlays/${PROFILE}/ not found, deleting by label"
+            kubectl -n "$TTCM_NAMESPACE" delete all,pvc,secret,configmap,sa \
+                -l "app.kubernetes.io/instance=${PROFILE}"
+        fi
+    fi
+}
+
+cmd_status() {
+    _parse_observe_flags "$@"
+    echo -e "${B}docker${D}"
+    local any=0
+    while read -r profile; do
+        [ -z "$profile" ] && continue
+        any=1
+        echo "  $profile"
+    done < <(_docker_profiles)
+    if [ "$any" -eq 0 ]; then echo -e "  ${DIM}(none)${D}"; fi
+
+    echo ""
+    echo -e "${B}k8s${D}"
+    any=0
+    while read -r profile; do
+        [ -z "$profile" ] && continue
+        any=1
+        echo "  $profile"
+    done < <(_k8s_profiles)
+    if [ "$any" -eq 0 ]; then echo -e "  ${DIM}(none)${D}"; fi
+}
+
+# ── Token management ─────────────────────────────────────────────────────────
+
+cmd_token() {
+    local sub="${1:-}"; shift || true
+    case "$sub" in
+        '')
+            _err "usage: ttcm token {list|set|unset} [args]"
+            exit 2 ;;
+        list|unset)
+            cd "$TTCM_REPO_ROOT"
+            exec python3 -m channelmaster.user_store "$sub" "$@" ;;
+        set)
+            # Save locally, then try to push into a Bao-backed k8s deployment
+            # so `ttcm restart` is enough. The bao_client push is a no-op when
+            # the profile isn't Bao-backed (no k8s deployment or env-mode).
+            cd "$TTCM_REPO_ROOT"
+            if ! python3 -m channelmaster.user_store set "$@"; then
+                return 1
+            fi
+            local profile="${1:-}" role="${2:-}"
+            if [ -n "$profile" ] && [ -n "$role" ]; then
+                python3 -m channelmaster.bao_client push "$profile" "$role" \
+                    --namespace "$TTCM_NAMESPACE"
+            fi
+            ;;
+        -h|--help) _help_token ;;
+        *) _err "unknown token subcommand: $sub (try list, set, unset)"; exit 2 ;;
+    esac
+}
+
+# ── Help ─────────────────────────────────────────────────────────────────────
+
+_help_main() {
+    cat <<'EOF'
+ttcm — tt-channelmaster CLI
+
+Deploy:
+  ttcm docker [CONFIG] [--mount PATH] [--profile NAME]
+  ttcm k8s    [CONFIG] [--profile NAME]
+
+Observe (auto-detects backend + profile):
+  ttcm logs [-f]              Tail channelmaster logs
+  ttcm attach <role>          tmux attach to that role's agent pane
+  ttcm shell                  Bash inside the container
+  ttcm login <role>           First-time Claude Code login for a role
+                              (each agent has its own CLAUDE_CONFIG_DIR)
+  ttcm restart                Rollout-only restart (keeps PVCs / volumes —
+                              creds and agent memory survive). Use after
+                              credential updates or for a fresh pod without
+                              re-applying manifests.
+  ttcm stop                   Tear down the deployment
+  ttcm status                 Show running deployments per backend
+
+Explicit backend (skip auto-detect):
+  ttcm docker logs|attach|shell|login|restart|stop|status
+  ttcm k8s    logs|attach|shell|login|restart|stop|status
+
+Manage the user token store (~/.config/ttcm/tokens.yaml):
+  ttcm token list
+  ttcm token set PROFILE ROLE        # prompts for token, never echoes
+  ttcm token unset PROFILE ROLE
+  After set/unset: redeploy with `ttcm k8s` / `ttcm docker` to push the
+  change into OpenBao or the Secret — `ttcm restart` alone isn't enough.
+
+Global flags:
+  --profile NAME              Force a profile (required when ambiguous)
+  -h, --help                  This help
+  --version                   Print version
+
+Examples:
+  ttcm docker configs/minimal
+  ttcm docker configs/solo-developer --mount ~/PycharmProjects/myrepo
+  ttcm k8s configs/development-team --profile devteam
+  ttcm logs -f
+  ttcm token set personal assistant
+EOF
+}
+
+_help_docker() {
+    cat <<'EOF'
+ttcm docker [CONFIG] [--mount PATH] [--profile NAME]
+
+Deploy channelmaster via Docker Compose.
+
+  CONFIG          Path to a config folder (default: interactive picker)
+  --mount PATH    Bind-mount a host folder at the same path inside the
+                  container, so an agent can attach to it via `project_dir`
+                  in the role config. Docker-only.
+  --profile NAME  Override the profile key used for the user token store
+                  and the Compose project name (default: basename of CONFIG).
+EOF
+}
+
+_help_k8s() {
+    cat <<'EOF'
+ttcm k8s [CONFIG] [--profile NAME]
+
+Deploy channelmaster to a Kubernetes cluster (typically k3s).
+
+  CONFIG          Path to a config folder (default: interactive picker)
+  --profile NAME  Override the profile key (default: basename of CONFIG).
+                  Used as the name prefix for k8s resources so multiple
+                  deployments can coexist in the `channelmaster` namespace.
+
+Note: --mount is not supported in k8s. For attached host folders, use a
+pre-populated PersistentVolumeClaim and set `project_dir` in the role
+config to the mount path.
+EOF
+}
+
+_help_token() {
+    cat <<'EOF'
+ttcm token {list|set|unset} [args]
+
+Manage ~/.config/ttcm/tokens.yaml (mode 0600).
+
+  ttcm token list                    Show stored profiles and their roles
+  ttcm token set PROFILE ROLE        Store a TT API token (prompts, no echo)
+  ttcm token unset PROFILE ROLE      Remove one stored token
+
+If PROFILE has a Bao-backed k8s deployment, `set` also prompts for the Bao
+root token and pushes the new value to OpenBao — then `ttcm restart` is
+enough for the running pod to pick it up. If Bao isn't in use (env mode,
+docker, or no running deployment), the token is saved locally only and
+takes effect at the next `ttcm k8s` / `ttcm docker` deploy.
+EOF
+}
+
+# ── Dispatcher ───────────────────────────────────────────────────────────────
+
+main() {
+    if [ $# -eq 0 ]; then
+        _help_main
+        exit 0
+    fi
+    case "$1" in
+        docker)
+            shift
+            # Allow `ttcm docker logs ...` form (explicit backend for observe).
+            if [ $# -gt 0 ]; then
+                case "$1" in
+                    logs|attach|shell|login|restart|stop|status)
+                        _subcmd_passthrough docker "$@"; return ;;
+                esac
+            fi
+            cmd_docker "$@"
+            ;;
+        k8s)
+            shift
+            if [ $# -gt 0 ]; then
+                case "$1" in
+                    logs|attach|shell|login|restart|stop|status)
+                        _subcmd_passthrough k8s "$@"; return ;;
+                esac
+            fi
+            cmd_k8s "$@"
+            ;;
+        logs)    shift; cmd_logs "$@" ;;
+        attach)  shift; cmd_attach "$@" ;;
+        shell)   shift; cmd_shell "$@" ;;
+        login)   shift; cmd_login "$@" ;;
+        restart) shift; cmd_restart "$@" ;;
+        stop)    shift; cmd_stop "$@" ;;
+        status)  shift; cmd_status "$@" ;;
+        token)   shift; cmd_token "$@" ;;
+        -h|--help) _help_main ;;
+        --version) cat "${TTCM_REPO_ROOT}/VERSION" ;;
+        *) _err "unknown command: $1"; echo ""; _help_main; exit 2 ;;
+    esac
+}
+
+main "$@"

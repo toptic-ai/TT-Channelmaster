@@ -1,0 +1,21 @@
+# Base ConfigMap placeholder.
+#
+# The real config ships via the overlay's configMapGenerator (behavior:
+# replace), which inlines role_file / include_files and injects the
+# operator-provided TT URL + auth backend at deploy time (see deploy/k8s.sh).
+# If this file is ever mounted directly, the Deployment starts with a single
+# assistant role. Auth mode defaults to env when not specified.
+
+mcp_server: /opt/toptic-mcp/server.py
+mcp_channel_server: /opt/toptic-mcp/channel.py
+
+roles:
+  assistant:
+    runtime: claude-code
+    mode: channels
+    role: |
+      You are a placeholder assistant. Replace this config via a Kustomize
+      overlay before running any real workload.
+
+defaults:
+  timeout: 3600

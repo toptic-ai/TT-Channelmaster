@@ -1,0 +1,52 @@
+# TT-Channelmaster — Solo Developer
+#
+# One developer agent working one git repository: takes tasks, pushes
+# feature branches and answers messages, without a team around it. Runs in
+# channels mode: a persistent session that receives toptic.ai events in
+# real time. The owner reviews and merges its branches.
+#
+# Run it:
+#   ttcm docker configs/solo-developer     # Docker Compose
+#   ttcm k8s configs/solo-developer        # Kubernetes (k3s)
+# ttcm asks for the toptic.ai URL and for the role's API token; the
+# environment variable TT_TOKEN_DEVELOPER skips that prompt. The role needs
+# its own agent account on toptic.ai. Then log the agent in to Claude Code
+# with `ttcm login developer`, or set ANTHROPIC_API_KEY.
+#
+# To work on a folder of your machine instead of a fresh clone, add
+# `project_dir: /absolute/path` to the role and run
+# `ttcm docker configs/solo-developer --mount /absolute/path` (Docker only).
+#
+# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# templates are tracked by git) and point `repos` at your repository.
+
+# The two MCP servers every session gets, as paths inside the container (these
+# are the defaults the image uses). server.py exposes the toptic.ai REST API as
+# tools; channel.py pushes events into channels-mode sessions.
+mcp_server: /opt/toptic-mcp/server.py
+mcp_channel_server: /opt/toptic-mcp/channel.py
+
+roles:
+  developer:
+    runtime: claude-code                 # the default runtime: a Claude Code session
+    mode: channels                       # persistent session, events in real time
+    role_file: roles/developer.md        # the role description, relative to this folder
+    include_files:                       # appended to the agent's CLAUDE.md
+      - shared/git-rules.md
+    repos:                               # cloned into the agent's workdir
+      - url: git@example.com:org/repo.git
+        path: myrepo                     # subdirectory of the workdir; the session starts here
+        branch: develop                  # checked out and reset to origin before each session
+    # No wake_on: every event reaches the agent and its role file decides
+    # what to act on.
+    restart_at: "03:00"                  # recycle the session daily at 03:00 UTC
+    # toptic.ai doesn't push task changes or notifications to the session as
+    # events yet (only chat messages and topic posts), so the agent checks
+    # its notifications for new or returned tasks every 15 minutes. A
+    # check-in with nothing new ends after its first tool call: the agent
+    # marks chat notifications read as it handles the chat, which arrives
+    # live.
+    heartbeat:
+      - cadence: 15m
+        prompt_file: prompts/check-in.md
+    test_command: "python manage.py test"  # your repo's test command; listed in CLAUDE.md's Context

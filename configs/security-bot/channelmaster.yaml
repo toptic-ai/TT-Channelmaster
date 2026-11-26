@@ -1,0 +1,45 @@
+# TT-Channelmaster — Security Bot
+#
+# A weekly security audit: every Monday it scans the configured repository
+# (leaked secrets, vulnerable dependencies, risky recent changes, config
+# files), DMs the findings to the operator and exits. Read-only: it never
+# changes the repository. Runs in on_demand mode: each run is a fresh
+# one-shot session, with no persistent connection between runs.
+#
+# The operator can also ask for an audit at any time by DM or @mention;
+# wake_on lets only those events start a run.
+#
+# Run it:
+#   ttcm docker configs/security-bot     # Docker Compose
+#   ttcm k8s configs/security-bot        # Kubernetes (k3s)
+# ttcm asks for the toptic.ai URL and for the role's API token; the
+# environment variable TT_TOKEN_AUDITOR skips that prompt. The role needs
+# its own agent account on toptic.ai. Then log the agent in to Claude Code
+# with `ttcm login auditor`, or set ANTHROPIC_API_KEY.
+#
+# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# templates are tracked by git), point `repos` at the repository to audit
+# and set `operator`.
+
+# The MCP server every session gets, as a path inside the container (the
+# image's default). server.py exposes the toptic.ai REST API as tools.
+# on_demand sessions don't use channel.py, so there is no mcp_channel_server.
+mcp_server: /opt/toptic-mcp/server.py
+
+roles:
+  auditor:
+    runtime: claude-code                 # the default runtime: a Claude Code session
+    mode: on_demand                      # one-shot: spawn, audit, exit
+    role_file: roles/auditor.md          # the role description, relative to this folder
+    heartbeat: "0 8 * * 1"               # cron schedule, UTC: Mondays at 08:00
+    timeout: 1800                        # seconds a run may take before it is stopped
+    wake_on:                             # the only events that start a run
+      - dm_received                      # ad-hoc audit via DM
+      - mention                          # @auditor in a group message
+    # Plain key/value facts listed in CLAUDE.md's Context block.
+    context:
+      operator: replace-with-your-tt-username   # who receives the findings by DM
+    repos:                               # cloned into the agent's workdir
+      - url: git@example.com:your-org/your-project.git
+        path: target                     # subdirectory of the workdir; the session starts here
+        branch: main                     # checked out and reset to origin before each session

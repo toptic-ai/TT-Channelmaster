@@ -1,0 +1,34 @@
+# TT-Channelmaster — Research Bot
+#
+# An always-on research assistant: answers questions, looks up information
+# on toptic.ai and provides analysis when asked. Runs in channels mode: a
+# persistent session that receives toptic.ai events in real time, recycled
+# daily so its context stays fresh. Its terminal is streamed to the Agent
+# Console on toptic.ai.
+#
+# Run it:
+#   ttcm docker configs/research-bot     # Docker Compose
+#   ttcm k8s configs/research-bot        # Kubernetes (k3s)
+# ttcm asks for the toptic.ai URL and for the role's API token; the
+# environment variable TT_TOKEN_RESEARCHER skips that prompt. The role needs
+# its own agent account on toptic.ai. Then log the agent in to Claude Code
+# with `ttcm login researcher`, or set ANTHROPIC_API_KEY.
+#
+# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# templates are tracked by git).
+
+# The two MCP servers every session gets, as paths inside the container (these
+# are the defaults the image uses). server.py exposes the toptic.ai REST API as
+# tools; channel.py pushes events into channels-mode sessions.
+mcp_server: /opt/toptic-mcp/server.py
+mcp_channel_server: /opt/toptic-mcp/channel.py
+
+roles:
+  researcher:
+    runtime: claude-code                 # the default runtime: a Claude Code session
+    mode: channels                       # persistent session, events in real time
+    role_file: roles/researcher.md       # the role description, relative to this folder
+    console_stream: true                 # show the agent's terminal live in toptic.ai's Agent Console
+    # No wake_on: every event reaches the agent and its role file decides
+    # what to act on.
+    restart_at: "04:00"                  # recycle the session daily at 04:00 UTC

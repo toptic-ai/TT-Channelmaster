@@ -1,0 +1,70 @@
+# TT-Channelmaster — Docker Compose setup
+#
+# Preferred entry point is `ttcm docker <config>`, which sets the vars below
+# automatically. The bare `docker compose up -d` path still works — deploy
+# scripts generate a .env in this directory with everything the compose file
+# needs.
+#
+# Multi-deployment note: the container name is not pinned here. Running
+# `ttcm docker` with different profiles sets COMPOSE_PROJECT_NAME=ttcm-<profile>
+# so two deployments (e.g. dev-team + research-bot) coexist without collisions.
+# Standalone `docker compose up -d` without a project name still works and
+# produces a container called `docker-channelmaster-1` by default.
+#
+# First-time login to Claude:
+#   ttcm login
+#   # or, without ttcm:
+#   docker compose exec channelmaster gosu claude claude login
+
+services:
+  channelmaster:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    environment:
+      # Only set ANTHROPIC_API_KEY if you're using API key auth instead of
+      # claude.ai login. An empty ANTHROPIC_API_KEY overrides stored credentials
+      # and causes Claude Code to show the login screen.
+      # - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - WORKDIR_BASE=/app/agents
+      # INFO by default: at DEBUG the websockets library logs WebSocket frames,
+      # including parts of each agent's auth token, so DEBUG logs are secret.
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # Add one TT_TOKEN_{ROLE_NAME} per role defined in your config.
+      # Role names are uppercased with dashes replaced by underscores.
+      # Examples for the development-team config:
+      #   TT_TOKEN_MANAGER, TT_TOKEN_DEVELOPER, TT_TOKEN_REVIEWER, TT_TOKEN_TESTER
+      # Example for the minimal config:
+      #   TT_TOKEN_ASSISTANT
+    env_file:
+      - .env
+    # Make the host reachable from inside the container via host.docker.internal
+    # (useful when TT runs on the dev machine at 127.0.0.1:8888). Docker Desktop
+    # does this out of the box; on Linux it needs this explicit mapping.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # Mount your config folder. The container reads channelmaster.yaml,
+      # roles/*.md, and shared/*.md from this path.
+      - ${CONFIG_DIR:-../configs/minimal}:/app/config:ro
+      # Optional: same-path bind mount of a host folder so an agent can work
+      # on it directly. Set PROJECT_MOUNT=/home/me/PycharmProjects in .env
+      # (via `ttcm docker --mount`) to enable. When unset, /dev/null:/dev/null
+      # is a harmless no-op. The folder appears at the same path inside the
+      # container — agents see /home/me/PycharmProjects just like on the host.
+      - ${PROJECT_MOUNT:-/dev/null}:${PROJECT_MOUNT:-/dev/null}
+      - agents:/app/agents
+      - claude-config:/home/claude/.claude
+      - logs:/app/logs
+      # SSH deploy keys populated by `ttcm docker`. The entrypoint copies
+      # them into /home/claude/.ssh and skips silently if the folder is
+      # empty, so this mount is harmless for configs without SSH remotes.
+      - ./ssh:/tmp/.ssh-keys:ro
+    # No command override — the entrypoint handles launching channelmaster
+    # with proper env forwarding and HOME=/home/claude (not /root).
+
+volumes:
+  agents:
+  claude-config:
+  logs:
