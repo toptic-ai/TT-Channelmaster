@@ -230,6 +230,13 @@ entrypoint applies them:
 
 ## Upgrading
 
+**To 0.2.1: pull and redeploy.** 0.2.0 installed the unpinned `mcp`, whose 2.x release no
+longer exports `FastMCP`, so agents ran without the toptic.ai tools; and its channels sessions
+answered Claude Code's startup prompts on a timer, picked "Exit" and crash-looped after about
+10 seconds. 0.2.1 pins `mcp<2` and answers the prompts by what is on screen. Redeploy with
+`ttcm docker <config>` or `ttcm k8s <config>` so the image is rebuilt; `ttcm restart` alone
+keeps the old image. `ttcm login` now runs `claude auth login`.
+
 **To 0.2.0: synced documents moved out of the repo.** `sync_documents` used to keep
 toptic.ai's documents in `documents/` under the directory the session started in, which is
 the role's first repo (`<workdir>/<repo>/documents/`). They now live in
