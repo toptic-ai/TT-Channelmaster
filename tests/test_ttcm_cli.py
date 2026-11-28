@@ -125,3 +125,23 @@ def test_explicit_profile_not_running_errors_cleanly():
     # "profile not found in any running backend" (something running).
     assert 'no channelmaster deployment found' in result.stderr \
         or 'profile' in result.stderr
+
+
+def test_login_runs_claude_auth_login_in_the_roles_config_dir(tmp_path):
+    """`claude login` is no subcommand in current Claude Code: it starts an
+    interactive session with "login" as its first prompt. `claude auth login`
+    is the sign-in command."""
+    record = tmp_path / 'docker-args'
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    fake_docker = fake_bin / 'docker'
+    fake_docker.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\n')
+    fake_docker.chmod(0o755)
+
+    result = _run('docker', 'login', 'assistant', '--profile', 'login-test',
+                  env={'PATH': f'{fake_bin}{os.pathsep}{os.environ["PATH"]}'})
+
+    assert result.returncode == 0, result.stderr
+    args = record.read_text().split('\n')
+    assert args[-4:-1] == ['claude', 'auth', 'login']
+    assert 'CLAUDE_CONFIG_DIR=/home/claude/.claude/agents/assistant' in args

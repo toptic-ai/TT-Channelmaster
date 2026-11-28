@@ -293,10 +293,10 @@ cmd_login_impl() {
     fi
     if [ "$BACKEND" = "docker" ]; then
         exec docker compose -p "ttcm-${PROFILE}" exec channelmaster \
-            gosu claude "${agent_cfg_env[@]}" claude login
+            gosu claude "${agent_cfg_env[@]}" claude auth login
     else
         exec kubectl -n "$TTCM_NAMESPACE" exec -it "deploy/${PROFILE}-channelmaster" -- \
-            gosu claude "${agent_cfg_env[@]}" claude login
+            gosu claude "${agent_cfg_env[@]}" claude auth login
     fi
 }
 

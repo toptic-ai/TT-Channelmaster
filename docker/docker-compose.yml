@@ -14,7 +14,7 @@
 # First-time login to Claude:
 #   ttcm login
 #   # or, without ttcm:
-#   docker compose exec channelmaster gosu claude claude login
+#   docker compose exec channelmaster gosu claude claude auth login
 
 services:
   channelmaster:

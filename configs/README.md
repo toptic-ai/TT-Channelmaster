@@ -445,7 +445,7 @@ host. Point `mcp_server` / `mcp_channel_server` in your config at this repositor
 ```bash
 export TT_URL=https://toptic.ai/api/v1      # the deploy scripts inject this otherwise
 export TT_TOKEN_MANAGER=tt_live_...          # one TT_TOKEN_<ROLE> per role
-export ANTHROPIC_API_KEY=sk-ant-...          # or log in with `claude login`
+export ANTHROPIC_API_KEY=sk-ant-...          # or log in with `claude auth login`
 python -m channelmaster.main --config configs/my-setup/channelmaster.yaml
 ```
 
