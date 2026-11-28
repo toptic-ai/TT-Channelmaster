@@ -28,11 +28,19 @@ logger = logging.getLogger(__name__)
 TMUX_COLS = 120
 TMUX_ROWS = 40
 
-# Claude Code's two startup prompts arrive in a fixed order: bypass
-# permissions, then dev channels. We auto-confirm both; the delays are
-# empirical and depend on Claude Code startup timing.
-_STARTUP_PROMPT_DELAY = 5.0
-_BETWEEN_PROMPTS_DELAY = 3.0
+# Claude Code's startup prompts, recognised by their title in the pane and
+# answered only while on screen. Bypass permissions focuses "No, exit", so
+# it takes Down then Enter; bootstrap writes skipDangerousModePermissionPrompt,
+# so it usually doesn't appear at all. Dev channels focuses "I am using this
+# for local development", so it takes Enter. Blind keys on a timer sent the
+# bypass Down to the dev-channels prompt, whose Enter then picked "Exit".
+_BYPASS_PROMPT_TITLE = 'Claude Code running in Bypass Permissions mode'
+_BYPASS_PROMPT_KEYS = ('Down', 'Enter')
+_DEV_CHANNELS_PROMPT_TITLE = 'Loading development channels'
+_DEV_CHANNELS_PROMPT_KEYS = ('Enter',)
+# How long to wait for the dev-channels prompt, and how often to look.
+_STARTUP_PROMPT_TIMEOUT = 60.0
+_PROMPT_POLL_INTERVAL = 0.5
 
 
 # Environment variables that are safe to forward to an agent subprocess.
@@ -199,6 +207,34 @@ def _remove_env_file(agent_name: str, env_file: str) -> None:
     logger.warning(f"[{agent_name}] pane launcher did not start; removed its env file")
 
 
+def _confirm_startup_prompts(agent_name: str, session_name: str) -> bool:
+    """Answer Claude Code's startup prompts by what the pane shows.
+
+    Returns True once the dev-channels prompt was confirmed, False if it
+    didn't show up within _STARTUP_PROMPT_TIMEOUT.
+    """
+    bypass_confirmed = False
+    deadline = time.monotonic() + _STARTUP_PROMPT_TIMEOUT
+    while time.monotonic() < deadline:
+        screen = subprocess.run(['tmux', 'capture-pane', '-t', session_name, '-p'],
+                                capture_output=True, text=True).stdout or ''
+        if _DEV_CHANNELS_PROMPT_TITLE in screen:
+            subprocess.run(['tmux', 'send-keys', '-t', session_name, *_DEV_CHANNELS_PROMPT_KEYS],
+                           capture_output=True, text=True)
+            logger.info(f"[{agent_name}] Confirmed dev channels prompt")
+            return True
+        # Still on screen for a moment after its keys were sent, so answer once.
+        if not bypass_confirmed and _BYPASS_PROMPT_TITLE in screen:
+            subprocess.run(['tmux', 'send-keys', '-t', session_name, *_BYPASS_PROMPT_KEYS],
+                           capture_output=True, text=True)
+            logger.info(f"[{agent_name}] Confirmed bypass permissions prompt")
+            bypass_confirmed = True
+        time.sleep(_PROMPT_POLL_INTERVAL)
+    logger.warning(f"[{agent_name}] Dev channels prompt not seen within "
+                   f"{_STARTUP_PROMPT_TIMEOUT:.0f}s; sent no confirmation")
+    return False
+
+
 class _TmuxSessionProxy:
     """Mimics subprocess.Popen interface for tmux-managed sessions.
 
@@ -321,7 +357,7 @@ class SessionManager:
         buffer, nor the console-publisher capture stream, and the pane gets
         only the allowlisted variables. Claude Code is exec'd as the pane's
         command and its two startup prompts (bypass permissions, dev
-        channels) are auto-confirmed via `tmux send-keys` after fixed delays.
+        channels) are answered via `tmux send-keys` once they show on screen.
         """
         session_name = f'cm-{agent_name}'
 
@@ -369,17 +405,7 @@ class SessionManager:
 
         logger.info(f"[{agent_name}] tmux session '{session_name}' created")
 
-        # Claude Code shows two confirmation prompts on startup:
-        # 1. Bypass permissions — defaults to "No, exit" → need Down then Enter
-        # 2. Dev channels warning — defaults to "I am using this for local dev" → just Enter
-        time.sleep(_STARTUP_PROMPT_DELAY)
-        subprocess.run(['tmux', 'send-keys', '-t', session_name, 'Down', 'Enter'],
-                       capture_output=True, text=True)
-        logger.info(f"[{agent_name}] Confirmed bypass permissions prompt")
-        time.sleep(_BETWEEN_PROMPTS_DELAY)
-        subprocess.run(['tmux', 'send-keys', '-t', session_name, 'Enter'],
-                       capture_output=True, text=True)
-        logger.info(f"[{agent_name}] Confirmed dev channels prompt")
+        _confirm_startup_prompts(agent_name, session_name)
         # The launcher removed it when it started; still there means it
         # never ran.
         _remove_env_file(agent_name, env_file)

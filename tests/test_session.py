@@ -183,8 +183,7 @@ def test_env_file_is_private_and_sourceable(tmp_path, monkeypatch):
 def test_channels_spawn_keeps_token_out_of_tmux_argv(monkeypatch, tmp_path):
     from channelmaster import session as session_mod
     monkeypatch.setattr('tempfile.tempdir', str(tmp_path))
-    monkeypatch.setattr(session_mod, '_STARTUP_PROMPT_DELAY', 0)
-    monkeypatch.setattr(session_mod, '_BETWEEN_PROMPTS_DELAY', 0)
+    monkeypatch.setattr(session_mod, '_STARTUP_PROMPT_TIMEOUT', 0)
     calls = []
 
     class _Result:
@@ -267,8 +266,7 @@ def test_env_files_go_to_the_private_dir_and_leftovers_are_removed(tmp_path, mon
 
 def test_channels_spawn_writes_its_env_file_into_the_private_dir(monkeypatch, tmp_path):
     from channelmaster import session as session_mod
-    monkeypatch.setattr(session_mod, '_STARTUP_PROMPT_DELAY', 0)
-    monkeypatch.setattr(session_mod, '_BETWEEN_PROMPTS_DELAY', 0)
+    monkeypatch.setattr(session_mod, '_STARTUP_PROMPT_TIMEOUT', 0)
     private = tmp_path / 'run'
     seen = []
 
@@ -287,3 +285,61 @@ def test_channels_spawn_writes_its_env_file_into_the_private_dir(monkeypatch, tm
     sm._spawn_claude_channels('tt-dev', str(tmp_path), 'tt_live_secret', 0, '/run/cm/tt-dev.sock')
 
     assert len(seen) == 1 and seen[0].startswith(session_mod._ENV_FILE_PREFIX)
+
+
+# ── startup prompts: keys go only to the prompt that is on screen ───────────
+
+
+def _fake_tmux_screens(monkeypatch, screens):
+    """Fake subprocess.run: capture-pane returns `screens` in turn, keys are recorded."""
+    from channelmaster import session as session_mod
+    sent = []
+    pending = list(screens)
+
+    class _Result:
+        returncode = 0
+        stderr = ''
+
+        def __init__(self, stdout=''):
+            self.stdout = stdout
+
+    def fake_run(args, **kw):
+        if args[:2] == ['tmux', 'capture-pane']:
+            return _Result(pending.pop(0) if pending else '')
+        if args[:2] == ['tmux', 'send-keys']:
+            sent.append(tuple(args[4:]))
+        return _Result()
+
+    monkeypatch.setattr(session_mod.subprocess, 'run', fake_run)
+    monkeypatch.setattr(session_mod, '_PROMPT_POLL_INTERVAL', 0)
+    return sent
+
+
+def test_dev_channels_prompt_alone_gets_only_enter(monkeypatch):
+    # bootstrap's skipDangerousModePermissionPrompt hides the bypass prompt:
+    # a Down here would move the dev-channels focus to "Exit".
+    from channelmaster import session as session_mod
+    sent = _fake_tmux_screens(monkeypatch, [
+        '', f'WARNING: {session_mod._DEV_CHANNELS_PROMPT_TITLE}\n 1. I am using this\n 2. Exit'])
+
+    assert session_mod._confirm_startup_prompts('tt-dev', 'cm-tt-dev') is True
+    assert sent == [session_mod._DEV_CHANNELS_PROMPT_KEYS]
+
+
+def test_bypass_prompt_then_dev_channels_prompt(monkeypatch):
+    from channelmaster import session as session_mod
+    bypass = f'WARNING: {session_mod._BYPASS_PROMPT_TITLE}\n 1. No, exit\n 2. Yes, I accept'
+    sent = _fake_tmux_screens(monkeypatch, [
+        bypass, bypass, f'WARNING: {session_mod._DEV_CHANNELS_PROMPT_TITLE}'])
+
+    assert session_mod._confirm_startup_prompts('tt-dev', 'cm-tt-dev') is True
+    assert sent == [session_mod._BYPASS_PROMPT_KEYS, session_mod._DEV_CHANNELS_PROMPT_KEYS]
+
+
+def test_no_keys_when_no_prompt_shows(monkeypatch):
+    from channelmaster import session as session_mod
+    sent = _fake_tmux_screens(monkeypatch, [])
+    monkeypatch.setattr(session_mod, '_STARTUP_PROMPT_TIMEOUT', 0)
+
+    assert session_mod._confirm_startup_prompts('tt-dev', 'cm-tt-dev') is False
+    assert sent == []
