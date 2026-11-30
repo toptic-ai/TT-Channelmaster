@@ -1,0 +1,198 @@
+"""Pack the extension files a config's roles reference into one archive.
+
+On docker the whole config folder is mounted into the container, so the
+skills, plugins and MCP scripts the roles name are simply there. On k3s only
+channelmaster.yaml travels in a ConfigMap. The deploy runs this module to
+collect every referenced file into a gzip tar that ships as a second
+ConfigMap and is unpacked under the config folder in the pod.
+
+Usage: python3 -m channelmaster.extension_bundle <config_dir> <archive_path>
+"""
+
+import argparse
+import gzip
+import os
+import sys
+import tarfile
+
+import yaml
+
+
+EXTENSIONS_ARCHIVE_NAME = 'extensions.tar.gz'
+# Folder in the config that holds MCP server scripts. It is shipped whole,
+# whether or not a role names it, so helper modules a script imports arrive too.
+MCP_DIR_NAME = 'mcp'
+# Size limit for an object's annotations, all keys and values together
+# (TotalAnnotationSizeLimitB in k8s.io/apimachinery/pkg/api/validation/objectmeta.go).
+# deploy/k8s.sh applies client-side, and client-side `kubectl apply` copies the
+# whole ConfigMap into the kubectl.kubernetes.io/last-applied-configuration
+# annotation, so this limit binds long before the 1 MiB a ConfigMap may hold.
+ANNOTATION_MAX_BYTES = 256 * 1024
+# Room in that annotation for everything but the archive: the annotation key,
+# the ConfigMap's name, namespace, labels, data key and JSON punctuation.
+MANIFEST_ALLOWANCE_BYTES = 4 * 1024
+# The archive sits in `binaryData`, base64-encoded: every 3 bytes become 4.
+_BASE64_INPUT_BLOCK = 3
+_BASE64_OUTPUT_BLOCK = 4
+# Largest archive whose ConfigMap still passes client-side `kubectl apply`.
+CONFIGMAP_MAX_BYTES = (ANNOTATION_MAX_BYTES - MANIFEST_ALLOWANCE_BYTES) * _BASE64_INPUT_BLOCK // _BASE64_OUTPUT_BLOCK
+CONFIG_FILE_NAME = 'channelmaster.yaml'
+
+# Role fields whose entries are paths that must exist in the config folder.
+_REQUIRED_PATH_FIELDS = ('skills', 'plugins')
+# Members carry this mtime and no owner, so the same tree packs to the same
+# bytes and `kubectl apply` sees no change between deploys.
+_ARCHIVE_MTIME = 0
+_ARCHIVE_UID = 0
+_ARCHIVE_GID = 0
+_EXIT_OK = 0
+_EXIT_ERROR = 1
+
+
+class ExtensionBundleError(Exception):
+    """A referenced extension file is missing or outside the config folder,
+    or the archive is too large to ship."""
+
+
+def _inside_config_dir(path: str) -> str | None:
+    """The normalized form of a relative path if it names something below the
+    config folder, else None. The folder itself does not count: shipping it
+    would pack the whole config."""
+    normalized = os.path.normpath(path)
+    if normalized == os.curdir or normalized == os.pardir or normalized.startswith(os.pardir + os.sep):
+        return None
+    return normalized
+
+
+def _role_paths(role_name: str, role: dict, config_dir: str) -> set[str]:
+    paths = set()
+    for field in _REQUIRED_PATH_FIELDS:
+        for entry in role.get(field) or []:
+            if not isinstance(entry, str):
+                raise ExtensionBundleError(
+                    f"role '{role_name}': {field} entries must be string paths, got {type(entry).__name__}"
+                )
+            # Absolute paths point into the image, not the config folder.
+            if os.path.isabs(entry):
+                continue
+            normalized = _inside_config_dir(entry)
+            # Docker mounts only the config folder, so a path outside it
+            # cannot work there either; refuse it here instead of shipping
+            # something that only k3s would see.
+            if normalized is None:
+                raise ExtensionBundleError(
+                    f"role '{role_name}': {field} path '{entry}' is not inside the config folder {config_dir}"
+                )
+            if not os.path.exists(os.path.join(config_dir, normalized)):
+                raise ExtensionBundleError(
+                    f"role '{role_name}': {field} path '{entry}' not found in the config folder {config_dir}"
+                )
+            paths.add(normalized)
+
+    # An MCP arg is only a path when it names something in the config folder;
+    # anything else (`--flag`, `/opt/...`, a port) is an ordinary argument.
+    for spec in (role.get('mcp_servers') or {}).values():
+        if not isinstance(spec, dict) or not isinstance(spec.get('args'), list):
+            continue
+        for arg in spec['args']:
+            if not isinstance(arg, str) or os.path.isabs(arg):
+                continue
+            normalized = _inside_config_dir(arg)
+            if normalized is not None and os.path.exists(os.path.join(config_dir, normalized)):
+                paths.add(normalized)
+    return paths
+
+
+def _drop_covered(paths: set[str]) -> list[str]:
+    """Sorted paths without those inside another listed folder: tar adds
+    folders recursively, so a covered path would be packed twice."""
+    # Compare with every kept folder, not just the last one: 'mcp-tools'
+    # sorts between 'mcp' and 'mcp/deploy.py'.
+    kept = []
+    for path in sorted(paths):
+        if any(path.startswith(folder + os.sep) for folder in kept):
+            continue
+        kept.append(path)
+    return kept
+
+
+def collect_extension_paths(config: dict, config_dir: str) -> list[str]:
+    """Paths relative to config_dir of every file or folder the roles' skills,
+    plugins and MCP server args reference, plus the mcp/ folder if present.
+
+    Raises ExtensionBundleError naming the role and the path when a skill or
+    plugin is missing or lies outside the config folder.
+    """
+    paths = set()
+    for role_name, role in (config.get('roles') or {}).items():
+        paths |= _role_paths(role_name, role or {}, config_dir)
+    if os.path.isdir(os.path.join(config_dir, MCP_DIR_NAME)):
+        paths.add(MCP_DIR_NAME)
+    return _drop_covered(paths)
+
+
+def _normalize_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    member.uid = _ARCHIVE_UID
+    member.gid = _ARCHIVE_GID
+    member.uname = ''
+    member.gname = ''
+    member.mtime = _ARCHIVE_MTIME
+    return member
+
+
+def build_bundle(config_dir: str, relative_paths: list[str], archive_path: str) -> int:
+    """Write a gzip tar of relative_paths (member names as given) and return
+    its size in bytes. Writes nothing and returns 0 when the list is empty.
+
+    Raises ExtensionBundleError, leaving no file behind, when the archive is
+    over CONFIGMAP_MAX_BYTES, so the deploy stops before `kubectl apply` does.
+    """
+    if not relative_paths:
+        return 0
+    try:
+        with open(archive_path, 'wb') as raw:
+            # tarfile's own 'w:gz' writes the file name and the current time
+            # into the gzip header, which would change the bytes every run.
+            with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=_ARCHIVE_MTIME) as compressed:
+                with tarfile.open(fileobj=compressed, mode='w') as tar:
+                    for relative in relative_paths:
+                        tar.add(os.path.join(config_dir, relative),
+                                arcname=relative,
+                                filter=_normalize_member)
+    except BaseException:
+        if os.path.exists(archive_path):
+            os.remove(archive_path)
+        raise
+
+    size = os.path.getsize(archive_path)
+    if size > CONFIGMAP_MAX_BYTES:
+        os.remove(archive_path)
+        raise ExtensionBundleError(
+            f"extension archive is {size} bytes, over the limit of {CONFIGMAP_MAX_BYTES} bytes "
+            f"for an archive whose ConfigMap still passes client-side `kubectl apply` (the "
+            f"last-applied-configuration annotation carries it base64-encoded and holds at most "
+            f"{ANNOTATION_MAX_BYTES} bytes)"
+        )
+    return size
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog='python3 -m channelmaster.extension_bundle',
+                                     description="Pack a config's extension files for the k3s deploy")
+    parser.add_argument('config_dir', help=f'folder holding {CONFIG_FILE_NAME}')
+    parser.add_argument('archive_path', help='archive to write; not created when there is nothing to pack')
+    args = parser.parse_args(argv)
+
+    try:
+        with open(os.path.join(args.config_dir, CONFIG_FILE_NAME)) as f:
+            config = yaml.safe_load(f) or {}
+        paths = collect_extension_paths(config, args.config_dir)
+        build_bundle(args.config_dir, paths, args.archive_path)
+    except (ExtensionBundleError, OSError, yaml.YAMLError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return _EXIT_ERROR
+    return _EXIT_OK
+
+
+if __name__ == '__main__':
+    sys.exit(main())
