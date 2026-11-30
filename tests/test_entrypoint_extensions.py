@@ -4,12 +4,14 @@ docker/entrypoint.sh sources that file and calls the function in its root
 setup section. Each test sources it in a fresh bash under the entrypoint's
 `set -euo pipefail` and unpacks an archive made by the real packer
 (channelmaster.extension_bundle), so the layout matches what the k3s deploy ships.
+The symlink tests build their archive by hand, as one the packer would refuse.
 """
 
 import os
 import shlex
 import stat
 import subprocess
+import tarfile
 
 import pytest
 
@@ -126,6 +128,58 @@ def test_unpack_without_the_mount_folder_is_a_no_op(tmp_path, config_root):
     result = _unpack(tmp_path / 'no-such-mount', config_root)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _files_under(config_root) == EXISTING_FILES
+
+
+def test_a_symlinked_extension_unpacks_as_regular_files(tmp_path, config_root):
+    # The listed folder is a link, and so is a file below another listed folder.
+    source = tmp_path / 'source'
+    _write_files(source, {**EXTENSION_FILES, 'shared/helper/SKILL.md': '# Shared skill\n'})
+    (source / 'skills' / 'linked').symlink_to(os.path.join('..', 'shared', 'helper'))
+    (source / 'mcp' / 'util.py').symlink_to('echo_server.py')
+    mount = tmp_path / 'mount'
+    mount.mkdir()
+    build_bundle(str(source), ['mcp', 'skills/linked'], str(mount / EXTENSIONS_ARCHIVE_NAME))
+
+    result = _unpack(mount, config_root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    linked = config_root / 'skills' / 'linked'
+    assert linked.is_dir() and not linked.is_symlink()
+    assert (linked / 'SKILL.md').read_text() == '# Shared skill\n'
+    util = config_root / 'mcp' / 'util.py'
+    assert util.is_file() and not util.is_symlink()
+    assert util.read_text() == EXTENSION_FILES['mcp/echo_server.py']
+
+
+def _archive_with_symlink(mount, name, target):
+    """An archive not made by the packer: one top-level symlink member."""
+    mount.mkdir()
+    member = tarfile.TarInfo(name)
+    member.type = tarfile.SYMTYPE
+    member.linkname = str(target)
+    with tarfile.open(mount / EXTENSIONS_ARCHIVE_NAME, 'w:gz') as tar:
+        tar.addfile(member)
+
+
+def test_unpack_leaves_a_top_level_symlink_target_alone(tmp_path, config_root):
+    # chmod follows a link named on its command line; root must not widen
+    # permissions outside the config root.
+    target = tmp_path / 'private'
+    target.mkdir()
+    target.chmod(PRIVATE_DIR_MODE)
+    mount = tmp_path / 'mount'
+    _archive_with_symlink(mount, 'linked', target)
+
+    result = _unpack(mount, config_root)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (config_root / 'linked').is_symlink()
+    assert stat.S_IMODE(os.stat(target).st_mode) == PRIVATE_DIR_MODE
+
+
+def test_unpack_does_not_fail_on_a_dangling_top_level_symlink(tmp_path, config_root):
+    mount = tmp_path / 'mount'
+    _archive_with_symlink(mount, 'gone', tmp_path / 'no-such-folder')
+    result = _unpack(mount, config_root)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_archive_name_matches_the_packer():

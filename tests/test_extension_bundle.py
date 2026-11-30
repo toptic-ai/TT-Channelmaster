@@ -4,6 +4,7 @@ reference, and the archive the k3s deploy ships them in."""
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -148,6 +149,54 @@ def test_same_tree_gives_the_same_bytes(config_dir, tmp_path):
     assert first.read_bytes() == second.read_bytes()
     with tarfile.open(first) as tar:
         assert all(member.uname == '' and member.gname == '' for member in tar.getmembers())
+
+
+def test_a_symlink_inside_the_config_folder_is_packed_as_content(config_dir, tmp_path):
+    # A listed folder that is itself a link, and a file link below a listed folder.
+    (config_dir / 'shared' / 'helper').mkdir(parents=True)
+    (config_dir / 'shared' / 'helper' / 'SKILL.md').write_text('# Shared skill\n')
+    (config_dir / 'skills' / 'linked').symlink_to(os.path.join('..', 'shared', 'helper'))
+    (config_dir / 'mcp' / 'util.py').symlink_to(os.path.join('..', 'tools', 'extra.py'))
+    archive = tmp_path / EXTENSIONS_ARCHIVE_NAME
+    build_bundle(str(config_dir), ['mcp', 'skills/linked'], str(archive))
+    with tarfile.open(archive) as tar:
+        assert not [member.name for member in tar.getmembers() if member.issym() or member.islnk()]
+        assert tar.getmember('skills/linked').isdir()
+        assert tar.extractfile('skills/linked/SKILL.md').read() == b'# Shared skill\n'
+        assert tar.extractfile('mcp/util.py').read() == b'print("extra")\n'
+
+
+@pytest.mark.parametrize('link', ['mcp', 'skills/commit/outside.md'])
+def test_a_symlink_leaving_the_config_folder_raises(config_dir, tmp_path, link):
+    outside = tmp_path / 'elsewhere'
+    outside.mkdir()
+    (outside / 'outside.md').write_text('# Outside\n')
+    link_path = config_dir / link
+    if link_path.is_dir():
+        shutil.rmtree(link_path)
+    link_path.symlink_to(outside)
+    archive = tmp_path / EXTENSIONS_ARCHIVE_NAME
+    pattern = f"{re.escape(link)}.*{re.escape(str(outside.resolve()))}.*not inside the config folder"
+    with pytest.raises(ExtensionBundleError, match=pattern):
+        build_bundle(str(config_dir), ['mcp', 'skills/commit'], str(archive))
+    assert not archive.exists()
+
+
+def test_a_dangling_symlink_raises(config_dir, tmp_path):
+    (config_dir / 'skills' / 'commit' / 'gone.md').symlink_to('no-such-file.md')
+    archive = tmp_path / EXTENSIONS_ARCHIVE_NAME
+    with pytest.raises(ExtensionBundleError, match=r"skills/commit/gone\.md.*no-such-file\.md.*does not exist"):
+        build_bundle(str(config_dir), ['skills/commit'], str(archive))
+    assert not archive.exists()
+
+
+def test_a_symlink_to_a_folder_holding_it_raises(config_dir, tmp_path):
+    # Packing link contents would follow this link forever.
+    (config_dir / 'skills' / 'commit' / 'again').symlink_to('.')
+    archive = tmp_path / EXTENSIONS_ARCHIVE_NAME
+    with pytest.raises(ExtensionBundleError, match=r"skills/commit/again.*folder that holds it"):
+        build_bundle(str(config_dir), ['skills/commit'], str(archive))
+    assert not archive.exists()
 
 
 def test_empty_bundle_writes_no_file(config_dir, tmp_path):

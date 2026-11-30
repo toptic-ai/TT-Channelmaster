@@ -66,7 +66,7 @@ _EXIT_ERROR = 1
 
 class ExtensionBundleError(Exception):
     """A referenced extension file is missing or outside the config folder,
-    or the archive is too large to ship."""
+    a symlink in it dangles or leads outside, or the archive is too large to ship."""
 
 
 def inside_config_dir(path: str) -> str | None:
@@ -156,6 +156,42 @@ def collect_extension_paths(config: dict, config_dir: str) -> list[str]:
     return _drop_covered(paths)
 
 
+def _check_links(config_dir: str, relative: str) -> None:
+    """Raise ExtensionBundleError unless every path at or below relative is
+    real content inside the config folder once links are followed.
+
+    The archive stores what links point to, never the links: a link packed as
+    a link would dangle in the pod. A target outside the config folder is
+    refused for the same reason as a `../` path: docker mounts only that folder
+    and could not serve it either."""
+    config_root = os.path.realpath(config_dir)
+
+    def visit(relative_path: str, folders_above: frozenset[str]) -> None:
+        path = os.path.join(config_dir, relative_path)
+        real = os.path.realpath(path)
+        if os.path.islink(path) and not os.path.exists(real):
+            raise ExtensionBundleError(
+                f"extension path '{relative_path}' is a symlink to '{os.readlink(path)}', which does not exist"
+            )
+        # Also catches a listed path below a linked folder, which is no link itself.
+        if not real.startswith(config_root + os.sep):
+            raise ExtensionBundleError(
+                f"extension path '{relative_path}' links to '{real}', which is not inside the config folder "
+                f"{config_dir}"
+            )
+        if not os.path.isdir(path):
+            return
+        # Packing the content of a link to a folder that holds it would never end.
+        if real in folders_above:
+            raise ExtensionBundleError(
+                f"extension path '{relative_path}' is a symlink to a folder that holds it ('{real}')"
+            )
+        for name in sorted(os.listdir(path)):
+            visit(os.path.join(relative_path, name), folders_above | {real})
+
+    visit(relative, frozenset())
+
+
 def _normalize_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
     member.uid = _ARCHIVE_UID
     member.gid = _ARCHIVE_GID
@@ -169,17 +205,23 @@ def build_bundle(config_dir: str, relative_paths: list[str], archive_path: str) 
     """Write a gzip tar of relative_paths (member names as given) and return
     its size in bytes. Writes nothing and returns 0 when the list is empty.
 
-    Raises ExtensionBundleError, leaving no file behind, when the archive is
-    over CONFIGMAP_MAX_BYTES, so the deploy stops before `kubectl apply` does.
+    Symlinks are packed as the content they point to. Raises
+    ExtensionBundleError, leaving no file behind, when a symlink dangles or
+    points outside the config folder, and when the archive is over
+    CONFIGMAP_MAX_BYTES, so the deploy stops before `kubectl apply` does.
     """
     if not relative_paths:
         return 0
+    for relative in relative_paths:
+        _check_links(config_dir, relative)
     try:
         with open(archive_path, 'wb') as raw:
             # tarfile's own 'w:gz' writes the file name and the current time
             # into the gzip header, which would change the bytes every run.
             with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=_ARCHIVE_MTIME) as compressed:
-                with tarfile.open(fileobj=compressed, mode='w') as tar:
+                # dereference: store what links point to (checked above), and
+                # no hard-link members either, only plain files and folders.
+                with tarfile.open(fileobj=compressed, mode='w', dereference=True) as tar:
                     for relative in relative_paths:
                         tar.add(os.path.join(config_dir, relative),
                                 arcname=relative,

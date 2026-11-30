@@ -36,6 +36,11 @@ unpack_config_extensions() {
     top_level_names=$(tar -tzf "$archive" | cut -d/ -f1 | sort -u)
     while IFS= read -r name; do
         [ -n "$name" ] || continue
+        # The packer stores no links, but an archive from elsewhere may: chmod
+        # follows a link named here, so root would change the target's mode
+        # (outside the config root) or fail on a dangling one. Links met
+        # inside the recursion are left alone by chmod itself.
+        [ -L "${config_root}/${name}" ] && continue
         chmod -R a+rX "${config_root}/${name}"
     done <<< "$top_level_names"
 
