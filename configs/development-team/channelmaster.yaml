@@ -28,7 +28,7 @@
 # on toptic.ai. Then log each agent in to Claude Code with `ttcm login <role>`,
 # or set ANTHROPIC_API_KEY.
 #
-# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# To adapt it, copy the folder to configs/<your-name>/ (only the seven
 # templates are tracked by git) and point `repos` at your repository.
 #
 # Role names (manager, developer, ...) are channelmaster's own labels for

@@ -679,7 +679,7 @@ build_docker_image() {
     fi
 }
 
-# ── Extension files (k3s) ────────────────────────────────────────────────────
+# ── Extension files ──────────────────────────────────────────────────────────
 
 # On k3s only the resolved channelmaster.yaml reaches the pod, so the files the
 # roles list under skills, plugins and mcp_servers travel packed in this
@@ -688,28 +688,55 @@ build_docker_image() {
 # writes it.
 EXTENSIONS_ARCHIVE_NAME="extensions.tar.gz"
 
+# Run the packer on <config_dir> into <archive>, passing any further arguments
+# to it. Both paths must be absolute: the packer runs from REPO_ROOT. On a
+# missing or out-of-folder file, a symlink it cannot serve, or (unless
+# --no-size-limit is passed) an archive too large for a ConfigMap, prints the
+# error and returns 1.
+_run_extension_packer() {
+    local config_dir=$1 archive=$2
+    shift 2
+    local output
+
+    if ! output=$(cd "$REPO_ROOT" && python3 -m channelmaster.extension_bundle "$@" "$config_dir" "$archive" 2>&1); then
+        fail "Extension files: ${output#error: }"
+        return 1
+    fi
+}
+
 # Pack the extension files of the config in <config_dir> into
 # <overlay_dir>/extensions.tar.gz, or leave no archive there when the roles
-# reference none. Both paths must be absolute: the packer runs from REPO_ROOT.
-# On a missing or out-of-folder file, or an archive too large for a ConfigMap,
-# prints the error and returns 1.
+# reference none. Returns 1 when the packer fails (see _run_extension_packer).
 prepare_extension_bundle() {
     local config_dir=$1 overlay_dir=$2
     local archive="${overlay_dir}/${EXTENSIONS_ARCHIVE_NAME}"
-    local output
 
     # The overlay folder outlives deploys, and the packer writes nothing when
     # there is nothing to pack: an archive left by an earlier deploy would
     # otherwise ship extensions the config no longer lists.
     rm -f "$archive"
-    if ! output=$(cd "$REPO_ROOT" && python3 -m channelmaster.extension_bundle "$config_dir" "$archive" 2>&1); then
-        fail "Extension files: ${output#error: }"
-        return 1
-    fi
+    _run_extension_packer "$config_dir" "$archive" || return 1
     if [ -f "$archive" ]; then
         ok "Extension files packed ($(wc -c < "$archive") bytes)"
     else
         info "No extension files to ship"
     fi
+}
+
+# Check that the extension files of the config in <config_dir> can be served,
+# by the same rules the k3s deploy packs them with, and keep nothing. Docker
+# mounts the config folder instead of shipping an archive, so the ConfigMap
+# size limit does not apply. Returns 1 when the packer fails.
+check_extensions() {
+    local config_dir=$1
+    local scratch status=0
+
+    scratch=$(mktemp -d)
+    _run_extension_packer "$config_dir" "${scratch}/${EXTENSIONS_ARCHIVE_NAME}" --no-size-limit || status=1
+    rm -rf "$scratch"
+    if [ "$status" -eq 0 ]; then
+        ok "Extension files checked"
+    fi
+    return "$status"
 }
 

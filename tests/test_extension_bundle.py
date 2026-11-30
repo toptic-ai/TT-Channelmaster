@@ -214,6 +214,14 @@ def test_oversized_bundle_raises_with_size_and_limit(config_dir, tmp_path, monke
     assert not archive.exists()
 
 
+def test_bundle_without_the_configmap_limit_keeps_an_oversized_archive(config_dir, tmp_path, monkeypatch):
+    # The docker deploy only checks the files: nothing ships in a ConfigMap there.
+    monkeypatch.setattr(extension_bundle, 'CONFIGMAP_MAX_BYTES', 1)
+    archive = tmp_path / EXTENSIONS_ARCHIVE_NAME
+    size = build_bundle(str(config_dir), ['skills/commit'], str(archive), enforce_configmap_limit=False)
+    assert size > 1 and archive.exists()
+
+
 def test_largest_archive_base64_encoded_fits_the_annotation_limit():
     # Client-side `kubectl apply` stores the ConfigMap as JSON in the
     # last-applied-configuration annotation. kustomize writes the archive's

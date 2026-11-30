@@ -1,0 +1,5 @@
+{
+  "name": "standup",
+  "version": "0.1.0",
+  "description": "Example plugin: the manifest a plugin needs. Add commands/, agents/, skills/ or hooks/ next to .claude-plugin/ to give it content."
+}

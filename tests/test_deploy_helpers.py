@@ -193,6 +193,46 @@ def test_prepare_extension_bundle_fails_on_a_missing_file(bin_dir, pyyaml_python
     assert not (overlay / EXTENSIONS_ARCHIVE_NAME).exists()
 
 
+def _check(config_dir, bin_dir, scratch):
+    # TMPDIR points mktemp at a folder the test can look into afterwards.
+    return _run(f'check_extensions {shlex.quote(str(config_dir))}', bin_dir, {'TMPDIR': str(scratch)})
+
+
+@pytest.fixture
+def scratch(tmp_path):
+    directory = tmp_path / 'scratch'
+    directory.mkdir()
+    return directory
+
+
+def test_check_extensions_passes_and_leaves_no_file(bin_dir, pyyaml_python3, tmp_path, scratch):
+    config_dir, _ = _extension_config(tmp_path, ['skills/commit'])
+    result = _check(config_dir, bin_dir, scratch)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(scratch.iterdir()) == []
+    assert sorted(os.listdir(config_dir)) == ['channelmaster.yaml', 'skills']
+
+
+def test_check_extensions_fails_and_names_a_missing_path(bin_dir, pyyaml_python3, tmp_path, scratch):
+    config_dir, _ = _extension_config(tmp_path, ['skills/nope'])
+    result = _check(config_dir, bin_dir, scratch)
+    assert result.returncode != 0 and 'skills/nope' in result.stdout + result.stderr
+    assert list(scratch.iterdir()) == []
+
+
+def test_check_extensions_does_not_apply_the_configmap_size_limit(bin_dir, pyyaml_python3, tmp_path, scratch):
+    """Docker mounts the config folder; only k3s ships the archive in a ConfigMap."""
+    from channelmaster.extension_bundle import CONFIGMAP_MAX_BYTES
+    config_dir, overlay = _extension_config(tmp_path, ['skills/commit'])
+    # Random bytes do not compress, so the archive ends up over the limit.
+    (config_dir / 'skills' / 'commit' / 'data.bin').write_bytes(os.urandom(CONFIGMAP_MAX_BYTES + 1))
+
+    assert _prepare(config_dir, overlay, bin_dir).returncode != 0
+    result = _check(config_dir, bin_dir, scratch)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(scratch.iterdir()) == []
+
+
 def test_archive_name_matches_the_packer(bin_dir):
     # deploy/k8s.sh names the ConfigMap entry after the file the packer writes.
     result = _run('printf %s "$EXTENSIONS_ARCHIVE_NAME"', bin_dir)

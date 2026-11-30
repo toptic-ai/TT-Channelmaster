@@ -17,7 +17,7 @@
 # its own agent account on toptic.ai. Then log the agent in to Claude Code
 # with `ttcm login auditor`, or set ANTHROPIC_API_KEY.
 #
-# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# To adapt it, copy the folder to configs/<your-name>/ (only the seven
 # templates are tracked by git), point `repos` at the repository to audit
 # and set `operator`.
 

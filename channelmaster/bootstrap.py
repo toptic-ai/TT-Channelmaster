@@ -23,6 +23,38 @@ logger = logging.getLogger(__name__)
 DEFAULT_MCP_SERVER_PATH = '/opt/toptic-mcp/server.py'
 DEFAULT_MCP_CHANNEL_SERVER_PATH = '/opt/toptic-mcp/channel.py'
 
+# Claude Code's project folder in the agent workdir.
+CLAUDE_DIR_NAME = '.claude'
+# Role fields whose entries are copied into CLAUDE_DIR_NAME, each into the
+# folder of the same name, where Claude Code looks for them.
+EXTENSION_KINDS = ('skills', 'plugins')
+# Record in CLAUDE_DIR_NAME of the skill and plugin folders channelmaster
+# installed: {"skills": [names], "plugins": [names]}. The workdir outlives
+# deploys, so without it a skill dropped from the config would stay forever;
+# with it only what channelmaster put there is ever removed, never a folder
+# the agent or a person made.
+MANAGED_EXTENSIONS_FILE = '.channelmaster-extensions.json'
+
+
+def _is_plain_name(name) -> bool:
+    """True for a single folder name: no separator, not '', '.' or '..'."""
+    if not isinstance(name, str) or name in ('', os.curdir, os.pardir):
+        return False
+    if os.sep in name:
+        return False
+    if os.altsep and os.altsep in name:
+        return False
+    return True
+
+
+def _remove_path(path):
+    # A symlink is unlinked, never followed: rmtree refuses links, and the
+    # target may lie outside the workdir.
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
 
 class Bootstrap:
     """Sets up agent working directories with repos, MCP config, and instructions."""
@@ -88,12 +120,22 @@ class Bootstrap:
         # Called BEFORE _generate_claude_settings so the settings file can
         # accurately reflect which extra MCPs are enabled.
         config_dir = agent_config.get('_config_dir')  # set by config.py at load
-        self._install_extensions(workdir, agent_config, config_dir, agent_name)
+        # A failed install is raised only after the settings below are written:
+        # main.py starts the role even when setup fails, and without the
+        # settings Claude Code's first-launch prompts would stall the session.
+        extension_error = None
+        try:
+            self._install_extensions(workdir, agent_config, config_dir, agent_name)
+        except Exception as e:
+            extension_error = e
 
         # Pre-approve MCP servers so Claude Code doesn't prompt on first launch.
         # Also write global settings to skip the bypass-permissions prompt.
         extra_mcp_names = list((agent_config.get('mcp_servers') or {}).keys())
         self._generate_claude_settings(workdir, agent_name, mode, extra_mcp_names=extra_mcp_names)
+
+        if extension_error is not None:
+            raise extension_error
 
         logger.info(f"[{agent_name}] Bootstrap complete")
 
@@ -176,37 +218,117 @@ class Bootstrap:
         `{workdir}/.claude/plugins/<name>/` respectively. Existing entries
         are overwritten (roles are the ground truth).
 
-        Missing files log a warning and are skipped — the agent can still
-        start, just without that extension.
+        Raises FileNotFoundError naming the role and the path when a listed
+        skill or plugin is missing, before anything in the workdir changes:
+        an agent that starts without a tool its role relies on fails silently.
+
+        Skills and plugins that MANAGED_EXTENSIONS_FILE records as installed
+        by an earlier run and that the config no longer lists are removed.
+        Anything the record does not name is left alone.
         """
-        for kind, subdir in (('skills', 'skills'), ('plugins', 'plugins')):
-            entries = agent_config.get(kind) or []
-            if not entries:
-                continue
-            dest_root = os.path.join(workdir, '.claude', subdir)
-            os.makedirs(dest_root, exist_ok=True)
-            for src in entries:
-                # Resolve relative paths against the config directory.
-                src_path = src
-                if not os.path.isabs(src_path) and config_dir:
-                    src_path = os.path.join(config_dir, src)
-                if not os.path.exists(src_path):
-                    logger.warning(
-                        f"[{agent_name}] {kind} path not found: {src_path} — skipping"
-                    )
-                    continue
-                name = os.path.basename(os.path.normpath(src_path))
+        claude_dir = os.path.join(workdir, CLAUDE_DIR_NAME)
+        wanted = {}
+        for kind in EXTENSION_KINDS:
+            wanted[kind] = self._resolve_extension_sources(agent_config.get(kind) or [],
+                                                           kind=kind,
+                                                           config_dir=config_dir,
+                                                           agent_name=agent_name)
+
+        installed_before = self._read_managed_extensions(claude_dir, agent_name)
+        for kind in EXTENSION_KINDS:
+            dest_root = os.path.join(claude_dir, kind)
+            for name in sorted(installed_before[kind] - set(wanted[kind])):
+                dest = os.path.join(dest_root, name)
+                if os.path.lexists(dest):
+                    _remove_path(dest)
+                    logger.info(f"[{agent_name}] Removed {kind[:-1]} no longer in the config: {name}")
+
+            if wanted[kind]:
+                os.makedirs(dest_root, exist_ok=True)
+            for name, src_path in wanted[kind].items():
                 dest = os.path.join(dest_root, name)
                 # Remove then copy to ensure idempotent overwrite.
-                if os.path.isdir(dest):
-                    shutil.rmtree(dest)
-                elif os.path.isfile(dest):
-                    os.remove(dest)
+                if os.path.lexists(dest):
+                    _remove_path(dest)
                 if os.path.isdir(src_path):
                     shutil.copytree(src_path, dest)
                 else:
                     shutil.copy2(src_path, dest)
                 logger.info(f"[{agent_name}] Installed {kind[:-1]}: {name}")
+
+        self._write_managed_extensions(claude_dir, wanted, agent_name)
+
+    def _resolve_extension_sources(self, entries, kind, config_dir, agent_name):
+        """{installed name: source path} for a role's skills or plugins entries.
+
+        Raises FileNotFoundError naming the role and the entry when a source is missing.
+        """
+        sources = {}
+        for src in entries:
+            # Resolve relative paths against the config directory.
+            src_path = src
+            if not os.path.isabs(src_path) and config_dir:
+                src_path = os.path.join(config_dir, src)
+            if not os.path.exists(src_path):
+                raise FileNotFoundError(f"role '{agent_name}': {kind} path '{src}' not found at {src_path}")
+            sources[os.path.basename(os.path.normpath(src_path))] = src_path
+        return sources
+
+    def _read_managed_extensions(self, claude_dir, agent_name):
+        """{kind: set of names} from MANAGED_EXTENSIONS_FILE.
+
+        A missing file means a workdir from before the record existed, an
+        unreadable or malformed one a record that proves nothing: both give
+        empty sets, so nothing is removed. Names that are not one plain folder
+        name are dropped, because the agent can write this file and removal
+        must stay inside the skills and plugins folders.
+        """
+        managed = {}
+        for kind in EXTENSION_KINDS:
+            managed[kind] = set()
+        path = os.path.join(claude_dir, MANAGED_EXTENSIONS_FILE)
+        if not os.path.lexists(path):
+            return managed
+        try:
+            with open(path) as f:
+                record = json.load(f)
+        except (OSError, ValueError) as e:
+            logger.warning(f"[{agent_name}] Cannot read {path} ({e}); removing no skills or plugins this time")
+            return managed
+        if not isinstance(record, dict):
+            logger.warning(f"[{agent_name}] {path} holds no object; removing no skills or plugins this time")
+            return managed
+
+        for kind in EXTENSION_KINDS:
+            names = record.get(kind, [])
+            if not isinstance(names, list):
+                logger.warning(f"[{agent_name}] {path}: '{kind}' is not a list; removing no {kind} this time")
+                continue
+            for name in names:
+                if _is_plain_name(name):
+                    managed[kind].add(name)
+                else:
+                    logger.warning(f"[{agent_name}] {path}: ignoring {kind} entry {name!r}, not a folder name")
+        return managed
+
+    def _write_managed_extensions(self, claude_dir, installed, agent_name):
+        """Record the installed names for the next run's cleanup.
+
+        A failed write is logged, not raised: the agent has its extensions,
+        and the only cost is that the next run cannot remove the ones dropped
+        from the config.
+        """
+        record = {}
+        for kind in EXTENSION_KINDS:
+            record[kind] = sorted(installed[kind])
+        path = os.path.join(claude_dir, MANAGED_EXTENSIONS_FILE)
+        try:
+            os.makedirs(claude_dir, exist_ok=True)
+            with open(path, 'w') as f:
+                json.dump(record, f, indent=2)
+        except OSError as e:
+            logger.warning(f"[{agent_name}] Cannot write {path} ({e}); skills or plugins dropped from the config "
+                           f"later will stay in the workdir")
 
     def _claude_config_dir(self, agent_name):
         # Mirror of channelmaster.session.claude_config_dir_for. Duplicated

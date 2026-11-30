@@ -97,6 +97,7 @@ configs/
   research-bot/         always-on Q&A assistant
   report-bot/           scheduled reporter (on_demand mode)
   security-bot/         weekly security audit (on_demand mode)
+  extensions-example/   one role with an MCP server, a skill and a plugin
   your-deployment/      custom configs (gitignored)
     channelmaster.yaml
     roles/*.md

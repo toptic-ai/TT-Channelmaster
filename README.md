@@ -146,7 +146,7 @@ bash deploy/docker.sh configs/minimal
 bash deploy/k8s.sh configs/development-team
 ```
 
-Six config templates are included:
+Seven config templates are included:
 
 | Template | Roles | Mode | Use case |
 |---|---|---|---|
@@ -156,6 +156,7 @@ Six config templates are included:
 | `configs/research-bot/`     | researcher | channels | Always-on Q&A assistant, streamed to the Agent Console |
 | `configs/report-bot/`       | reporter | on_demand | Scheduled status reports |
 | `configs/security-bot/`     | auditor | on_demand | Weekly read-only security audit of a repo |
+| `configs/extensions-example/` | assistant | channels | An extra MCP server, a skill and a plugin in one role |
 
 Copy one to `configs/<your-name>/` before editing; only the templates are tracked by git.
 
@@ -353,6 +354,7 @@ configs/                deployment configs (folder per environment)
   research-bot/         always-on Q&A assistant
   report-bot/           scheduled reporter (on_demand)
   security-bot/         weekly security audit (on_demand)
+  extensions-example/   one role with an MCP server, a skill and a plugin
 
 deploy/                 deploy scripts
   common.sh             shared functions (banner, tokens, SSH, identity, build)

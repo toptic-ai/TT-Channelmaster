@@ -1,6 +1,6 @@
 # Config reference
 
-Each deployment gets its own folder under `configs/`. Six templates are included — copy
+Each deployment gets its own folder under `configs/`. Seven templates are included — copy
 the one closest to your use case and customize. Folders you add are gitignored; only the
 templates are tracked.
 
@@ -12,6 +12,7 @@ configs/
   research-bot/        1 role: always-on Q&A research assistant with Agent Console stream (channels)
   report-bot/          1 role: scheduled status reporter (on_demand)
   security-bot/        1 role: weekly read-only security audit of a repo (on_demand)
+  extensions-example/  1 role: assistant with an extra MCP server, a skill and a plugin (channels)
 ```
 
 Every role needs its own agent account and API token on [toptic.ai](https://toptic.ai),
@@ -288,8 +289,9 @@ Invalid trigger names are rejected at startup with a helpful error.
 ## Extensions: MCP servers, skills, plugins
 
 Per-role extensions let you add tools, commands, and integrations to specific
-agents without changing channelmaster itself. All three types are copied into
-the agent's `.claude/` tree at bootstrap, so each agent is self-contained.
+agents without changing channelmaster itself. Extra MCP servers are added to the
+agent's `.mcp.json`; skills and plugins are copied into the agent's `.claude/`
+folder at bootstrap. The `extensions-example/` template uses all three.
 
 ### Extra MCP servers
 
@@ -309,6 +311,9 @@ roles:
       postgres:
         command: python3
         args: ['/opt/mcp/postgres/server.py', '--read-only']
+      deploy:
+        command: python3
+        args: ['mcp/deploy.py']    # configs/my-deploy/mcp/deploy.py
 ```
 
 - Each entry's spec must have `command`. `args` and `env` are optional.
@@ -317,6 +322,14 @@ roles:
 - Entries are merged into the generated `.mcp.json` and listed under
   `enabledMcpjsonServers` in `.claude/settings.local.json` so Claude Code
   auto-approves them on first launch.
+- Claude Code starts the server in the agent's workdir, not in the config
+  folder. So when the config loads, an `args` entry that names a file or folder
+  in the config folder, such as `mcp/deploy.py`, is made absolute. This applies
+  to any relative argument: a plain word such as `serve` also becomes a path if
+  the config folder holds a file or folder of that name.
+- An argument counts as a path only if it exists. A server script that is
+  missing therefore stays a plain argument, and the server fails to start in
+  the agent's session.
 
 ### Skills
 
@@ -333,8 +346,7 @@ roles:
 ```
 
 Each listed path is copied verbatim into `{workdir}/.claude/skills/<basename>/`.
-Missing paths log a warning and are skipped — the agent still starts, just
-without that skill.
+A missing path stops the deploy; see "How the files reach the agent" below.
 
 ### Plugins
 
@@ -355,6 +367,71 @@ roles:
 - **mcp_servers** — runtime tool access (query a DB, hit an external API, etc.)
 - **skills** — reusable know-how ("how to commit", "how to review a PR")
 - **plugins** — bundles of the above + commands/hooks, meant to be installed as one unit
+
+### How the files reach the agent
+
+Both backends ship the extension files from the config folder:
+
+- **Docker** mounts the whole config folder, read-only, at `/app/config` in the
+  container.
+- **Kubernetes:** `deploy/k8s.sh` packs the files the roles list under `skills`,
+  `plugins` and `mcp_servers` into an archive. It ships the archive as the
+  ConfigMap `<profile>-channelmaster-extensions`, and the container unpacks it
+  under `/app/config`.
+
+Both deploys check the files by the same rules before they build the image,
+and stop when a rule is broken. The message names the path, and for a skill or
+plugin also the role:
+
+- A relative path is resolved against the config folder.
+- It must stay inside the config folder. A path that leaves it, such as
+  `../shared/skills/commit`, stops the deploy: docker mounts only the config
+  folder, and k3s ships only files from it.
+- A listed skill or plugin that does not exist stops the deploy.
+- An absolute path names a file in the container image. It is not checked or
+  shipped.
+- The `mcp/` folder of a config is always shipped whole, so helper modules
+  that a server script imports arrive too.
+- A symlink that points inside the config folder is shipped as the file or
+  folder it points to. A symlink that points outside the folder, or to nothing,
+  stops the deploy.
+- `channelmaster.yaml` itself is never packed; it reaches the pod on its own.
+- On k3s only, the packed archive may be at most 188,160 bytes, compressed. A
+  larger one stops the deploy: `kubectl apply` keeps a copy of the ConfigMap in
+  an annotation that holds at most 256 KiB. Docker mounts the folder and has
+  no such limit.
+
+### Missing files at start
+
+Channelmaster checks the skills and plugins again when it sets up each agent.
+This catches a file that went missing after the deploy (docker mounts the
+config folder as it is now, not as it was at deploy time) and runs on bare
+metal, where no deploy script runs. A missing skill or plugin is then an error,
+not a warning: the log shows `Bootstrap failed:` with the role and the path,
+and none of that role's skills or plugins are installed or removed on that
+start. The agent still starts, with its settings written and with the
+extensions it had before. Fix the path and restart.
+
+### Removing an extension
+
+When you remove a skill or plugin from a role, the next start deletes the copy
+that channelmaster made in the agent's `.claude/` folder. Channelmaster records
+what it installed in `.claude/.channelmaster-extensions.json` and only deletes
+what that record names. Skills and plugins that the agent or you put there are
+kept.
+
+The record starts with the first start of a channelmaster version that writes
+it. Copies made by an older version are not in it and stay; delete those by
+hand once. If the record cannot be read, nothing is deleted on that start.
+
+On k3s, once a config has no extension files left to ship, the deploy stops
+shipping the archive. The ConfigMap of an earlier deploy stays in the cluster,
+because `kubectl apply` does not delete objects. It is unused and harmless. To
+remove it:
+
+```bash
+kubectl -n channelmaster delete configmap <profile>-channelmaster-extensions
+```
 
 ## Role files
 
@@ -457,8 +534,8 @@ ttcm docker configs/my-setup
 bash deploy/docker.sh configs/my-setup
 ```
 
-Interactive script: picks a config (or uses the arg), prompts for TT URL, collects
-missing tokens, verifies agent identity via TT `GET /me/`, sets up SSH keys if the
+Interactive script: picks a config (or uses the arg), prompts for TT URL, checks the
+extension files, collects missing tokens, verifies agent identity via TT `GET /me/`, sets up SSH keys if the
 config has `repos:`, builds the Docker image, generates `docker/.env`, and runs
 `docker compose up`.
 

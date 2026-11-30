@@ -408,16 +408,255 @@ def test_install_extensions_copies_skills_and_plugins(tmp_path):
     assert os.path.exists(os.path.join(workdir, '.claude', 'plugins', 'reporter', 'plugin.json'))
 
 
-def test_install_extensions_missing_path_logs_warning(tmp_path, caplog):
-    """A missing skill/plugin path warns but doesn't fail bootstrap."""
-    import logging
+def test_install_extensions_missing_path_raises(tmp_path):
+    """A listed skill that is not there stops the agent's setup, naming the role
+    and the path, instead of starting an agent that silently lacks it."""
     b = _make_bootstrap(tmp_path)
     workdir = str(tmp_path / 'agents' / 'tt-dev')
     os.makedirs(workdir)
     agent_config = {'_config_dir': str(tmp_path), 'skills': ['skills/does-not-exist']}
-    with caplog.at_level(logging.WARNING, logger='channelmaster.bootstrap'):
+    with pytest.raises(FileNotFoundError, match='skills/does-not-exist') as raised:
         b._install_extensions(workdir, agent_config, str(tmp_path), 'tt-dev')
-    assert any('not found' in r.message for r in caplog.records)
+    assert 'tt-dev' in str(raised.value)
+
+
+def test_setup_agent_lets_a_missing_extension_propagate(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    b = _make_bootstrap(tmp_path)
+    agent_config = {'_config_dir': str(tmp_path),
+                    'mode': 'on_demand',
+                    'plugins': ['plugins/does-not-exist']}
+    with pytest.raises(FileNotFoundError, match='plugins/does-not-exist'):
+        b.setup_agent('tt-dev', agent_config)
+
+
+def test_setup_agent_writes_the_settings_before_a_missing_extension_propagates(tmp_path, monkeypatch):
+    """main.py starts the role even after a failed setup, so the settings that
+    keep Claude Code's first-launch prompts away must be there anyway."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    b = _make_bootstrap(tmp_path)
+    agent_config = {'_config_dir': str(tmp_path),
+                    'mode': 'on_demand',
+                    'skills': ['skills/does-not-exist']}
+
+    with pytest.raises(FileNotFoundError, match='skills/does-not-exist') as raised:
+        b.setup_agent('tt-dev', agent_config)
+
+    assert 'tt-dev' in str(raised.value)
+    assert os.path.isfile(os.path.join(str(tmp_path), 'tt-dev', '.claude', 'settings.local.json'))
+    assert os.path.isfile(os.path.join(b._claude_config_dir('tt-dev'), 'settings.json'))
+
+
+def _extension_config_dir(tmp_path, skills=(), plugins=()):
+    """A config folder holding a SKILL.md per skill name and a plugin.json per plugin name."""
+    config_dir = tmp_path / 'configs' / 'my-deploy'
+    for name in skills:
+        (config_dir / 'skills' / name).mkdir(parents=True)
+        (config_dir / 'skills' / name / 'SKILL.md').write_text(f'# {name} skill')
+    for name in plugins:
+        (config_dir / 'plugins' / name).mkdir(parents=True)
+        (config_dir / 'plugins' / name / 'plugin.json').write_text('{}')
+    config_dir.mkdir(parents=True, exist_ok=True)
+    return config_dir
+
+
+def _extension_workdir(tmp_path):
+    workdir = str(tmp_path / 'agents' / 'tt-dev')
+    os.makedirs(workdir)
+    return workdir
+
+
+def _installed(workdir, kind, name):
+    return os.path.join(workdir, '.claude', kind, name)
+
+
+def _managed_file(workdir):
+    from channelmaster.bootstrap import MANAGED_EXTENSIONS_FILE
+    return os.path.join(workdir, '.claude', MANAGED_EXTENSIONS_FILE)
+
+
+def test_a_skill_dropped_from_the_config_is_removed_from_the_workdir(tmp_path):
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit', 'review'))
+    workdir = _extension_workdir(tmp_path)
+
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit', 'skills/review']},
+                          str(config_dir),
+                          'tt-dev')
+    assert os.path.exists(os.path.join(workdir, '.claude', 'skills', 'review', 'SKILL.md'))
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+
+    assert not os.path.exists(os.path.join(workdir, '.claude', 'skills', 'review'))
+    assert os.path.exists(os.path.join(workdir, '.claude', 'skills', 'commit', 'SKILL.md'))
+
+
+def test_a_plugin_dropped_from_the_config_is_removed_from_the_workdir(tmp_path):
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, plugins=('reporter',))
+    workdir = _extension_workdir(tmp_path)
+
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'plugins': ['plugins/reporter']},
+                          str(config_dir),
+                          'tt-dev')
+    b._install_extensions(workdir, {'_config_dir': str(config_dir)}, str(config_dir), 'tt-dev')
+
+    assert not os.path.exists(_installed(workdir, 'plugins', 'reporter'))
+
+
+def test_a_skill_the_agent_made_itself_is_kept(tmp_path):
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit',))
+    workdir = _extension_workdir(tmp_path)
+    # Channelmaster installed one skill before, so the removal pass has work to do.
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+    own = os.path.join(workdir, '.claude', 'skills', 'own')
+    os.makedirs(own)
+    with open(os.path.join(own, 'SKILL.md'), 'w') as f:
+        f.write('# made by the agent')
+
+    b._install_extensions(workdir, {'_config_dir': str(config_dir), 'skills': []}, str(config_dir), 'tt-dev')
+
+    assert os.path.exists(os.path.join(workdir, '.claude', 'skills', 'own', 'SKILL.md'))
+    assert not os.path.exists(_installed(workdir, 'skills', 'commit'))
+
+
+def test_the_managed_file_lists_what_was_installed(tmp_path):
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit', 'review'), plugins=('reporter',))
+    workdir = _extension_workdir(tmp_path)
+
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir),
+                           'skills': ['skills/review', 'skills/commit'],
+                           'plugins': ['plugins/reporter']},
+                          str(config_dir),
+                          'tt-dev')
+
+    with open(_managed_file(workdir)) as f:
+        assert json.load(f) == {'skills': ['commit', 'review'], 'plugins': ['reporter']}
+
+
+def test_skills_installed_before_tracking_began_are_left_alone(tmp_path):
+    """A workdir from a channelmaster that kept no record: nothing in it is
+    known to be channelmaster's, so nothing is adopted or removed, and the
+    record starts with what this run installs."""
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit',))
+    workdir = _extension_workdir(tmp_path)
+    old = os.path.join(workdir, '.claude', 'skills', 'old')
+    os.makedirs(old)
+    with open(os.path.join(old, 'SKILL.md'), 'w') as f:
+        f.write('# installed by an older channelmaster')
+
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+    b._install_extensions(workdir, {'_config_dir': str(config_dir), 'skills': []}, str(config_dir), 'tt-dev')
+
+    assert os.path.exists(os.path.join(old, 'SKILL.md'))
+    assert not os.path.exists(_installed(workdir, 'skills', 'commit'))
+
+
+@pytest.mark.parametrize('content', ['{not json', '["commit"]', '{"skills": "commit"}'])
+def test_a_corrupt_managed_file_removes_nothing_and_is_rewritten(tmp_path, content):
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit', 'review'))
+    workdir = _extension_workdir(tmp_path)
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit', 'skills/review']},
+                          str(config_dir),
+                          'tt-dev')
+    with open(_managed_file(workdir), 'w') as f:
+        f.write(content)
+
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+
+    assert os.path.exists(os.path.join(_installed(workdir, 'skills', 'review'), 'SKILL.md'))
+    with open(_managed_file(workdir)) as f:
+        assert json.load(f) == {'skills': ['commit'], 'plugins': []}
+
+
+def test_an_unreadable_managed_file_removes_nothing_and_the_setup_goes_on(tmp_path, caplog):
+    """The record only serves the cleanup; losing it costs the cleanup, not the start."""
+    import logging
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit', 'review'))
+    workdir = _extension_workdir(tmp_path)
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+    # A folder where the file should be can neither be read as one nor written over.
+    os.remove(_managed_file(workdir))
+    os.makedirs(_managed_file(workdir))
+
+    with caplog.at_level(logging.WARNING, logger='channelmaster.bootstrap'):
+        b._install_extensions(workdir,
+                              {'_config_dir': str(config_dir), 'skills': ['skills/review']},
+                              str(config_dir),
+                              'tt-dev')
+
+    assert os.path.exists(os.path.join(_installed(workdir, 'skills', 'commit'), 'SKILL.md'))
+    assert os.path.exists(os.path.join(_installed(workdir, 'skills', 'review'), 'SKILL.md'))
+    assert any(os.path.basename(_managed_file(workdir)) in r.getMessage() for r in caplog.records)
+
+
+def test_a_managed_name_that_is_not_a_plain_folder_name_is_not_removed(tmp_path):
+    """The agent can write to its own workdir, so the record is not trusted
+    to name anything outside the skills folder."""
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit',))
+    workdir = _extension_workdir(tmp_path)
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+    outside = tmp_path / 'agents' / 'tt-dev' / 'outside'
+    outside.mkdir()
+    unsafe_names = [os.pardir, os.path.join(os.pardir, os.pardir, 'outside'), '', os.curdir, str(outside)]
+    with open(_managed_file(workdir), 'w') as f:
+        json.dump({'skills': ['commit', *unsafe_names], 'plugins': []}, f)
+
+    b._install_extensions(workdir, {'_config_dir': str(config_dir), 'skills': []}, str(config_dir), 'tt-dev')
+
+    assert os.path.isdir(os.path.join(workdir, '.claude', 'skills'))
+    assert outside.is_dir()
+    # The plain name next to them is still removed.
+    assert not os.path.exists(_installed(workdir, 'skills', 'commit'))
+
+
+def test_a_missing_extension_changes_nothing_in_the_workdir(tmp_path):
+    """All listed paths are checked before the workdir is touched, so a typo
+    in the config does not cost the agent the extensions it already has."""
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit', 'review'))
+    workdir = _extension_workdir(tmp_path)
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit', 'skills/review']},
+                          str(config_dir),
+                          'tt-dev')
+
+    with pytest.raises(FileNotFoundError):
+        b._install_extensions(workdir,
+                              {'_config_dir': str(config_dir), 'skills': ['skills/commit', 'skills/typo']},
+                              str(config_dir),
+                              'tt-dev')
+
+    assert os.path.exists(os.path.join(_installed(workdir, 'skills', 'review'), 'SKILL.md'))
+    with open(_managed_file(workdir)) as f:
+        assert json.load(f) == {'skills': ['commit', 'review'], 'plugins': []}
 
 
 def test_claude_md_print_mode_omits_channels_preamble(tmp_path):

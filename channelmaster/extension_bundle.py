@@ -4,9 +4,11 @@ On docker the whole config folder is mounted into the container, so the
 skills, plugins and MCP scripts the roles name are simply there. On k3s only
 channelmaster.yaml travels in a ConfigMap. The deploy runs this module to
 collect every referenced file into a gzip tar that ships as a second
-ConfigMap and is unpacked under the config folder in the pod.
+ConfigMap and is unpacked under the config folder in the pod. The docker
+deploy runs it too, with --no-size-limit and into a scratch file, only to stop
+on a missing or unservable file before the container starts.
 
-Usage: python3 -m channelmaster.extension_bundle <config_dir> <archive_path>
+Usage: python3 -m channelmaster.extension_bundle [--no-size-limit] <config_dir> <archive_path>
 """
 
 import argparse
@@ -201,7 +203,10 @@ def _normalize_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
     return member
 
 
-def build_bundle(config_dir: str, relative_paths: list[str], archive_path: str) -> int:
+def build_bundle(config_dir: str,
+                 relative_paths: list[str],
+                 archive_path: str,
+                 enforce_configmap_limit: bool = True) -> int:
     """Write a gzip tar of relative_paths (member names as given) and return
     its size in bytes. Writes nothing and returns 0 when the list is empty.
 
@@ -209,6 +214,8 @@ def build_bundle(config_dir: str, relative_paths: list[str], archive_path: str) 
     ExtensionBundleError, leaving no file behind, when a symlink dangles or
     points outside the config folder, and when the archive is over
     CONFIGMAP_MAX_BYTES, so the deploy stops before `kubectl apply` does.
+    enforce_configmap_limit=False drops that last check, for the docker
+    deploy, which mounts the config folder and ships no ConfigMap.
     """
     if not relative_paths:
         return 0
@@ -232,7 +239,7 @@ def build_bundle(config_dir: str, relative_paths: list[str], archive_path: str) 
         raise
 
     size = os.path.getsize(archive_path)
-    if size > CONFIGMAP_MAX_BYTES:
+    if enforce_configmap_limit and size > CONFIGMAP_MAX_BYTES:
         os.remove(archive_path)
         raise ExtensionBundleError(
             f"extension archive is {size} bytes, over the limit of {CONFIGMAP_MAX_BYTES} bytes "
@@ -248,13 +255,19 @@ def main(argv: list[str] | None = None) -> int:
                                      description="Pack a config's extension files for the k3s deploy")
     parser.add_argument('config_dir', help=f'folder holding {CONFIG_FILE_NAME}')
     parser.add_argument('archive_path', help='archive to write; not created when there is nothing to pack')
+    parser.add_argument('--no-size-limit',
+                        action='store_true',
+                        help='skip the ConfigMap size limit, for a deploy that ships no ConfigMap (docker)')
     args = parser.parse_args(argv)
 
     try:
         with open(os.path.join(args.config_dir, CONFIG_FILE_NAME)) as f:
             config = yaml.safe_load(f) or {}
         paths = collect_extension_paths(config, args.config_dir)
-        build_bundle(args.config_dir, paths, args.archive_path)
+        build_bundle(args.config_dir,
+                     paths,
+                     args.archive_path,
+                     enforce_configmap_limit=not args.no_size_limit)
     except (ExtensionBundleError, OSError, yaml.YAMLError) as e:
         print(f"error: {e}", file=sys.stderr)
         return _EXIT_ERROR
