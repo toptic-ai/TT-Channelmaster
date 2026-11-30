@@ -447,6 +447,54 @@ def test_setup_agent_writes_the_settings_before_a_missing_extension_propagates(t
     assert os.path.isfile(os.path.join(b._claude_config_dir('tt-dev'), 'settings.json'))
 
 
+def test_a_missing_extension_is_logged_even_when_writing_the_settings_fails(tmp_path, monkeypatch, caplog):
+    """main.py logs only the error setup_agent raises; when the settings write
+    fails as well, that is the one raised, so the missing skill must already
+    be in the log."""
+    import logging
+    monkeypatch.setenv('HOME', str(tmp_path))
+    b = _make_bootstrap(tmp_path)
+
+    def fail_settings(*args, **kwargs):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(b, '_generate_claude_settings', fail_settings)
+    agent_config = {'_config_dir': str(tmp_path),
+                    'mode': 'on_demand',
+                    'skills': ['skills/does-not-exist']}
+
+    with caplog.at_level(logging.ERROR, logger='channelmaster.bootstrap'):
+        with pytest.raises(OSError, match='disk full'):
+            b.setup_agent('tt-dev', agent_config)
+
+    assert any('tt-dev' in r.getMessage() and 'skills/does-not-exist' in r.getMessage()
+               for r in caplog.records if r.levelno >= logging.ERROR)
+
+
+def test_a_recorded_skill_that_links_out_of_the_workdir_is_unlinked_not_followed(tmp_path):
+    """The agent can replace an installed skill with a link; removing it must
+    not reach the folder the link points to."""
+    import shutil
+    b = _make_bootstrap(tmp_path)
+    config_dir = _extension_config_dir(tmp_path, skills=('commit',))
+    workdir = _extension_workdir(tmp_path)
+    b._install_extensions(workdir,
+                          {'_config_dir': str(config_dir), 'skills': ['skills/commit']},
+                          str(config_dir),
+                          'tt-dev')
+    outside = tmp_path / 'outside-the-workdir'
+    outside.mkdir()
+    (outside / 'keep.md').write_text('# not made by channelmaster')
+    installed = _installed(workdir, 'skills', 'commit')
+    shutil.rmtree(installed)
+    os.symlink(outside, installed)
+
+    b._install_extensions(workdir, {'_config_dir': str(config_dir), 'skills': []}, str(config_dir), 'tt-dev')
+
+    assert not os.path.lexists(installed)
+    assert (outside / 'keep.md').read_text() == '# not made by channelmaster'
+
+
 def _extension_config_dir(tmp_path, skills=(), plugins=()):
     """A config folder holding a SKILL.md per skill name and a plugin.json per plugin name."""
     config_dir = tmp_path / 'configs' / 'my-deploy'

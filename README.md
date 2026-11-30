@@ -231,6 +231,21 @@ entrypoint applies them:
 
 ## Upgrading
 
+**From 0.2.1: extension files are checked at deploy and reach the pod on k3s.** Redeploy
+with `ttcm docker <config>` or `ttcm k8s <config>`. What changes for the `skills`, `plugins`
+and `mcp_servers` of your roles (details under "How the files reach the agent" in
+[configs/README.md](configs/README.md#how-the-files-reach-the-agent)):
+
+- A relative skill or plugin path that is missing or leaves the config folder now stops the
+  deploy, on both backends. So does a relative MCP server argument below `mcp/` that is
+  missing, or one that leaves the config folder.
+- Relative MCP script paths, such as `mcp/deploy.py`, are resolved against the config folder.
+- A role with a missing skill or plugin logs an error at start and installs none of its
+  skills or plugins on that start.
+- Channelmaster now removes skills and plugins you drop from a role. Copies installed by an
+  older version are not on its record and stay in the workdir until you remove them by hand.
+- On k3s, skills, plugins and MCP scripts from the config folder now reach the pod.
+
 **To 0.2.1: pull and redeploy.** 0.2.0 installed the unpinned `mcp`, whose 2.x release no
 longer exports `FastMCP`, so agents ran without the toptic.ai tools; and its channels sessions
 answered Claude Code's startup prompts on a timer, picked "Exit" and crash-looped after about
@@ -362,7 +377,7 @@ deploy/                 deploy scripts
   k8s.sh                Kubernetes (k3s) deploy
 
 k8s/                    Kubernetes manifests (base + overlays)
-docker/                 Dockerfile, docker-compose.yml, entrypoint.sh
+docker/                 Dockerfile, docker-compose.yml, entrypoint.sh, extensions.sh
 tests/                  test suite
 
 BRANDING                ASCII logo + metadata shown in deploy scripts and container startup

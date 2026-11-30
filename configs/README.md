@@ -317,6 +317,8 @@ roles:
 ```
 
 - Each entry's spec must have `command`. `args` and `env` are optional.
+- `command` is not resolved against the config folder. It must be a program on
+  the `PATH` in the container, such as `python3` or `node`, or an absolute path.
 - Names `toptic` and `toptic-channel` are reserved — attempting to override
   them logs a warning and is ignored.
 - Entries are merged into the generated `.mcp.json` and listed under
@@ -327,9 +329,16 @@ roles:
   in the config folder, such as `mcp/deploy.py`, is made absolute. This applies
   to any relative argument: a plain word such as `serve` also becomes a path if
   the config folder holds a file or folder of that name.
-- An argument counts as a path only if it exists. A server script that is
-  missing therefore stays a plain argument, and the server fails to start in
-  the agent's session.
+- A relative argument below `mcp/` that does not exist, such as a misspelt
+  `mcp/deplyo.py`, stops the deploy. So does a relative argument that leaves
+  the config folder and exists there, such as `../shared/deploy.py`. Any other
+  argument that names nothing in the config folder, such as `--read-only` or a
+  port, is passed on as it is.
+- Keep server scripts and the modules they import together in `mcp/`. That
+  folder is always shipped whole. A script elsewhere is shipped alone, without
+  its helpers.
+- Keep virtualenvs out of `mcp/`. Their links point outside the config folder,
+  which stops the k3s deploy. Packages a server needs belong in the image.
 
 ### Skills
 
@@ -346,7 +355,8 @@ roles:
 ```
 
 Each listed path is copied verbatim into `{workdir}/.claude/skills/<basename>/`.
-A missing path stops the deploy; see "How the files reach the agent" below.
+A missing relative path stops the deploy. An absolute path is only checked when
+the agent starts. See "How the files reach the agent" below.
 
 ### Plugins
 
@@ -373,33 +383,50 @@ roles:
 Both backends ship the extension files from the config folder:
 
 - **Docker** mounts the whole config folder, read-only, at `/app/config` in the
-  container.
+  container, as it is.
 - **Kubernetes:** `deploy/k8s.sh` packs the files the roles list under `skills`,
-  `plugins` and `mcp_servers` into an archive. It ships the archive as the
-  ConfigMap `<profile>-channelmaster-extensions`, and the container unpacks it
-  under `/app/config`.
+  `plugins` and `mcp_servers`, and the `mcp/` folder, into an archive. It ships
+  the archive in the ConfigMap `<profile>-channelmaster-extensions`, and the
+  container unpacks it under `/app/config`. Every deploy writes this ConfigMap,
+  empty when there is nothing to ship, and `ttcm stop` removes it.
 
-Both deploys check the files by the same rules before they build the image,
-and stop when a rule is broken. The message names the path, and for a skill or
-plugin also the role:
+**Rules on both backends.** Both deploys check these before they build the
+image, and stop when one is broken. The message names the role and the path.
 
 - A relative path is resolved against the config folder.
-- It must stay inside the config folder. A path that leaves it, such as
-  `../shared/skills/commit`, stops the deploy: docker mounts only the config
-  folder, and k3s ships only files from it.
+- A skill or plugin path must stay inside the config folder. A path that leaves
+  it, such as `../shared/skills/commit`, stops the deploy: docker mounts only
+  the config folder, and k3s ships only files from it.
 - A listed skill or plugin that does not exist stops the deploy.
-- An absolute path names a file in the container image. It is not checked or
-  shipped.
-- The `mcp/` folder of a config is always shipped whole, so helper modules
-  that a server script imports arrive too.
+- MCP server arguments follow the rules in "Extra MCP servers" above.
+- An absolute path names a file in the container image. It is not checked at
+  deploy time and not shipped.
+
+**Rules on k3s only.** These are checked when the archive is built. Docker
+mounts the folder as it is instead, so there a symlink must resolve inside the
+container, where the config folder is `/app/config`. A link to a file outside
+the folder, or an absolute link to a path on the host, does not.
+
+- The `mcp/` folder is shipped whole, dotfiles included, so helper modules
+  that a server script imports arrive too. `__pycache__` folders are left out.
 - A symlink that points inside the config folder is shipped as the file or
   folder it points to. A symlink that points outside the folder, or to nothing,
   stops the deploy.
+- Only regular files and folders are shipped. A named pipe, socket or device
+  file stops the deploy.
+- Files arrive with mode 644, or 755 if they are executable. Folders get 755.
 - `channelmaster.yaml` itself is never packed; it reaches the pod on its own.
-- On k3s only, the packed archive may be at most 188,160 bytes, compressed. A
-  larger one stops the deploy: `kubectl apply` keeps a copy of the ConfigMap in
-  an annotation that holds at most 256 KiB. Docker mounts the folder and has
-  no such limit.
+- The packed archive may be at most 188,160 bytes, compressed. A larger one
+  stops the deploy: `kubectl apply` keeps a copy of the ConfigMap in an
+  annotation that holds at most 256 KiB.
+
+**Keep credentials out of the config folder.** On k3s everything shipped lands
+in a ConfigMap. A ConfigMap is not a Secret: anyone who can read ConfigMaps in
+the namespace can read the files. Pass a credential to an MCP server through
+`mcp_servers.*.env` as `${VAR}`, not as the value. Claude Code fills it in from
+the agent's environment when it starts the server. That environment holds only
+an allowlist of variables; see "What an agent's environment contains" in the
+[security notes](../README.md#security-notes).
 
 ### Missing files at start
 
@@ -423,15 +450,6 @@ kept.
 The record starts with the first start of a channelmaster version that writes
 it. Copies made by an older version are not in it and stay; delete those by
 hand once. If the record cannot be read, nothing is deleted on that start.
-
-On k3s, once a config has no extension files left to ship, the deploy stops
-shipping the archive. The ConfigMap of an earlier deploy stays in the cluster,
-because `kubectl apply` does not delete objects. It is unused and harmless. To
-remove it:
-
-```bash
-kubectl -n channelmaster delete configmap <profile>-channelmaster-extensions
-```
 
 ## Role files
 

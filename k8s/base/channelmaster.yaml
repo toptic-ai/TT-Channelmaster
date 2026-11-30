@@ -89,8 +89,9 @@ spec:
         - name: config
           configMap:
             name: channelmaster-config
-        # deploy/k8s.sh generates this ConfigMap only for a config whose roles
-        # reference extension files; without it the volume is an empty folder.
+        # deploy/k8s.sh generates this ConfigMap on every deploy, empty when
+        # the roles reference no extension files. Optional, so the base also
+        # applies on its own, where the volume is then an empty folder.
         - name: config-extensions
           configMap:
             name: channelmaster-extensions

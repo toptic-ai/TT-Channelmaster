@@ -46,7 +46,8 @@ mkdir -p "$OVERLAY_DIR"
 
 # Packed into the overlay here, before any prompt, build or import, so a role
 # that lists a missing skill, plugin or MCP script stops the deploy at once.
-# The archive becomes the channelmaster-extensions ConfigMap below.
+# The archive goes into the channelmaster-extensions ConfigMap below, which
+# stays empty when there is nothing to ship.
 step "Extension Files"
 prepare_extension_bundle "$CONFIG_DIR" "$OVERLAY_DIR" || exit 1
 
@@ -272,17 +273,20 @@ fi
 MCP_FILES="      - server.py\n      - client.py\n"
 [ -f "${OVERLAY_DIR}/channel.py" ] && MCP_FILES="${MCP_FILES}      - channel.py\n"
 
-# Only when prepare_extension_bundle packed an archive: a config without
-# extensions gets the same overlay as before, and the base Deployment's
-# optional volume stays an empty folder. kustomize stores the archive, which
-# is not UTF-8, under binaryData.
-EXTENSIONS_CONFIGMAP=""
+# Generated on every deploy, holding the archive when prepare_extension_bundle
+# packed one and nothing otherwise. So the Deployment's volume always names
+# this profile's ConfigMap, never the unprefixed one every profile in the
+# namespace would share; `kubectl apply` empties one an earlier deploy filled;
+# and teardown with `kubectl delete -k` removes it. kustomize stores the
+# archive, which is not UTF-8, under binaryData.
+EXTENSIONS_FILES=""
 if [ -f "${OVERLAY_DIR}/${EXTENSIONS_ARCHIVE_NAME}" ]; then
-    EXTENSIONS_CONFIGMAP="  - name: channelmaster-extensions
-    files:
+    EXTENSIONS_FILES="    files:
       - ${EXTENSIONS_ARCHIVE_NAME}
 "
 fi
+EXTENSIONS_CONFIGMAP="  - name: channelmaster-extensions
+${EXTENSIONS_FILES}"
 
 cat > "${OVERLAY_DIR}/kustomization.yaml" << KUSTEOF
 apiVersion: kustomize.config.k8s.io/v1beta1

@@ -9,7 +9,7 @@ from urllib.parse import urlparse, urlunparse
 import yaml
 
 from channelmaster import heartbeat as heartbeat_module
-from channelmaster.extension_bundle import inside_config_dir
+from channelmaster.config_paths import ConfigPathError, mcp_arg_path
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +47,15 @@ def resolve_mcp_server_args(spec: dict, config_dir: str) -> dict:
 
     Claude Code starts the server in the agent's workdir, so a script written
     as `mcp/deploy.py` would be looked up there and missed; skills and plugins
-    already resolve against the config folder. An arg counts as a path only
-    when it names an existing file or folder below the config folder, the rule
-    the extension bundle uses to decide what ships to k3s, so flags, absolute
-    paths and plain values pass through unchanged. The given spec is not touched.
+    already resolve against the config folder. Which args count as paths is
+    decided by config_paths.mcp_arg_path, the rule the extension bundle uses to
+    decide what ships to k3s, so flags, absolute paths and plain values pass
+    through unchanged. The given spec is not touched.
+
+    An arg that rule refuses (it leaves the config folder, or is missing below
+    mcp/) is passed on as written, with a warning: both deploys already stop on
+    it, and refusing the whole config here would stop every role over one
+    server, where a missing skill only stops that role's extensions.
     """
     resolved = dict(spec)
     args = spec.get('args')
@@ -58,10 +63,13 @@ def resolve_mcp_server_args(spec: dict, config_dir: str) -> dict:
         return resolved
     resolved_args = []
     for arg in args:
-        if isinstance(arg, str) and not os.path.isabs(arg):
-            inside = inside_config_dir(arg)
-            if inside is not None and os.path.exists(os.path.join(config_dir, inside)):
-                arg = os.path.abspath(os.path.join(config_dir, inside))
+        try:
+            inside = mcp_arg_path(arg, config_dir)
+        except ConfigPathError as e:
+            logger.warning(f"mcp_servers arg '{arg}' {e}; passing it on as written")
+            inside = None
+        if inside is not None:
+            arg = os.path.abspath(os.path.join(config_dir, inside))
         resolved_args.append(arg)
     resolved['args'] = resolved_args
     return resolved

@@ -127,6 +127,9 @@ class Bootstrap:
         try:
             self._install_extensions(workdir, agent_config, config_dir, agent_name)
         except Exception as e:
+            # Logged now as well: if the settings write below fails too, its
+            # error is the one raised, and main.py logs only that one.
+            logger.error(f"[{agent_name}] Skills and plugins not installed: {e}")
             extension_error = e
 
         # Pre-approve MCP servers so Claude Code doesn't prompt on first launch.

@@ -688,17 +688,13 @@ build_docker_image() {
 # writes it.
 EXTENSIONS_ARCHIVE_NAME="extensions.tar.gz"
 
-# Run the packer on <config_dir> into <archive>, passing any further arguments
-# to it. Both paths must be absolute: the packer runs from REPO_ROOT. On a
-# missing or out-of-folder file, a symlink it cannot serve, or (unless
-# --no-size-limit is passed) an archive too large for a ConfigMap, prints the
-# error and returns 1.
+# Run the packer with the given arguments (see channelmaster/extension_bundle.py
+# for its two forms). Paths must be absolute: the packer runs from REPO_ROOT.
+# When it refuses the config, prints its error and returns 1.
 _run_extension_packer() {
-    local config_dir=$1 archive=$2
-    shift 2
     local output
 
-    if ! output=$(cd "$REPO_ROOT" && python3 -m channelmaster.extension_bundle "$@" "$config_dir" "$archive" 2>&1); then
+    if ! output=$(cd "$REPO_ROOT" && python3 -m channelmaster.extension_bundle "$@" 2>&1); then
         fail "Extension files: ${output#error: }"
         return 1
     fi
@@ -706,14 +702,18 @@ _run_extension_packer() {
 
 # Pack the extension files of the config in <config_dir> into
 # <overlay_dir>/extensions.tar.gz, or leave no archive there when the roles
-# reference none. Returns 1 when the packer fails (see _run_extension_packer).
+# reference none; deploy/k8s.sh then ships an empty ConfigMap. Returns 1 when
+# a listed file is missing or leaves the config folder, when a link in the
+# tree dangles or leads outside it, when the tree holds a special file, or
+# when the archive is too large for a ConfigMap.
 prepare_extension_bundle() {
     local config_dir=$1 overlay_dir=$2
     local archive="${overlay_dir}/${EXTENSIONS_ARCHIVE_NAME}"
 
-    # The overlay folder outlives deploys, and the packer writes nothing when
-    # there is nothing to pack: an archive left by an earlier deploy would
-    # otherwise ship extensions the config no longer lists.
+    # The overlay folder outlives deploys, and the packer leaves the archive
+    # alone when it refuses the config. Removed first, the overlay never holds
+    # an archive this run did not write, with extensions the config may no
+    # longer list.
     rm -f "$archive"
     _run_extension_packer "$config_dir" "$archive" || return 1
     if [ -f "$archive" ]; then
@@ -723,20 +723,15 @@ prepare_extension_bundle() {
     fi
 }
 
-# Check that the extension files of the config in <config_dir> can be served,
-# by the same rules the k3s deploy packs them with, and keep nothing. Docker
-# mounts the config folder instead of shipping an archive, so the ConfigMap
-# size limit does not apply. Returns 1 when the packer fails.
+# Check that every file the roles of the config in <config_dir> list exists and
+# stays inside the config folder, and write nothing. Docker mounts the folder
+# as it is, so the rules only the k3s archive needs (links, special files,
+# size) do not apply: a virtualenv under mcp/ works through the bind mount.
+# Returns 1 when a listed file breaks a rule.
 check_extensions() {
     local config_dir=$1
-    local scratch status=0
 
-    scratch=$(mktemp -d)
-    _run_extension_packer "$config_dir" "${scratch}/${EXTENSIONS_ARCHIVE_NAME}" --no-size-limit || status=1
-    rm -rf "$scratch"
-    if [ "$status" -eq 0 ]; then
-        ok "Extension files checked"
-    fi
-    return "$status"
+    _run_extension_packer --check "$config_dir" || return 1
+    ok "Extension files checked"
 }
 

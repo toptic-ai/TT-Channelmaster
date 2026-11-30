@@ -29,8 +29,9 @@ parse_config "$CONFIG_FILE"
 
 # Docker mounts the config folder as it is; check here, before the tokens are
 # collected, the image is built or the container starts, that every skill,
-# plugin and MCP file the roles list is in it, by the rules the k3s deploy
-# packs them with.
+# plugin and MCP file the roles list is in it. Only the path rules both
+# backends share apply: what the mount serves as it is (links, special files,
+# a large tree) is left alone.
 step "Extension Files"
 check_extensions "$CONFIG_DIR" || exit 1
 

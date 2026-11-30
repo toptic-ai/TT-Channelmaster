@@ -194,7 +194,8 @@ def test_prepare_extension_bundle_fails_on_a_missing_file(bin_dir, pyyaml_python
 
 
 def _check(config_dir, bin_dir, scratch):
-    # TMPDIR points mktemp at a folder the test can look into afterwards.
+    # TMPDIR points any temporary file at a folder the test can look into
+    # afterwards: the check writes nothing, not even there.
     return _run(f'check_extensions {shlex.quote(str(config_dir))}', bin_dir, {'TMPDIR': str(scratch)})
 
 
@@ -218,6 +219,27 @@ def test_check_extensions_fails_and_names_a_missing_path(bin_dir, pyyaml_python3
     result = _check(config_dir, bin_dir, scratch)
     assert result.returncode != 0 and 'skills/nope' in result.stdout + result.stderr
     assert list(scratch.iterdir()) == []
+
+
+def test_check_extensions_passes_a_virtualenv_in_the_mcp_folder(bin_dir, pyyaml_python3, tmp_path, scratch):
+    """Docker serves the folder through its bind mount, so links leaving it
+    (a virtualenv's python) or dangling are no reason to stop that deploy."""
+    config_dir, _ = _extension_config(tmp_path, ['skills/commit'])
+    venv_bin = config_dir / 'mcp' / '.venv' / 'bin'
+    venv_bin.mkdir(parents=True)
+    (venv_bin / 'python3').symlink_to(sys.executable)
+    (venv_bin / 'gone').symlink_to('no-such-file')
+    result = _check(config_dir, bin_dir, scratch)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_check_extensions_fails_on_a_misspelt_mcp_script(bin_dir, pyyaml_python3, tmp_path, scratch):
+    config_dir, _ = _extension_config(tmp_path, [])
+    (config_dir / 'mcp').mkdir()
+    (config_dir / 'channelmaster.yaml').write_text(yaml.safe_dump(
+        {'roles': {'tester': {'mcp_servers': {'deploy': {'command': 'python3', 'args': ['mcp/deplyo.py']}}}}}))
+    result = _check(config_dir, bin_dir, scratch)
+    assert result.returncode != 0 and 'mcp/deplyo.py' in result.stdout + result.stderr
 
 
 def test_check_extensions_does_not_apply_the_configmap_size_limit(bin_dir, pyyaml_python3, tmp_path, scratch):

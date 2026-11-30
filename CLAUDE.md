@@ -12,6 +12,8 @@ notifications) and `on_demand` (one-shot per event burst via claude --print).
 channelmaster/              core orchestrator
   main.py                   entry point, main loop, session supervision
   config.py                 YAML config loading, validation, role_file resolution
+  config_paths.py           which relative paths name config-folder files (shared by config + bundle)
+  extension_bundle.py       deploy time: checks and packs the roles' skills/plugins/MCP scripts for k3s
   bootstrap.py              workspace provisioning: .mcp.json, CLAUDE.md generation
   session.py                process spawning (channels + on_demand), env building
   event_router.py           WebSocket listener per role, event classification
@@ -83,6 +85,13 @@ the same role name in two configs doesn't collide.
 skips repo clone + cleanup for that role and appends an "Attached Project" block to
 CLAUDE.md so the agent knows where its project lives. Channelmaster never manages or
 syncs the attached folder.
+
+**Per-role extensions reach the agent on both backends.** A role's `skills`, `plugins`
+and `mcp_servers` scripts live in its config folder. Docker bind-mounts that folder;
+the k3s deploy packs the referenced files with `extension_bundle.py` into a per-profile
+ConfigMap that `docker/extensions.sh` unpacks in the pod. Both deploys check the paths
+first, by the rules in `config_paths.py`, which the config loader also uses to make
+relative MCP script paths absolute.
 
 ## Config
 

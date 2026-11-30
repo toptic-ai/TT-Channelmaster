@@ -850,14 +850,28 @@ def test_spec_without_args_is_unchanged(tmp_path):
     assert resolve_mcp_server_args({'command': 'x'}, str(tmp_path)) == {'command': 'x'}
 
 
-def test_mcp_arg_outside_the_config_folder_is_unchanged(tmp_path):
+def test_mcp_arg_outside_the_config_folder_is_unchanged(tmp_path, caplog):
     """Only what the config folder holds is shipped to the k3s pod, so a
-    `../` path is left as written, as the extension bundle leaves it."""
+    `../` path is left as written. The deploy stops on it; a run without a
+    deploy (bare metal) gets a warning naming it."""
+    import logging
     config_dir = tmp_path / 'config'
     config_dir.mkdir()
     (tmp_path / 'outside.py').write_text('')
     spec = {'command': 'python3', 'args': ['../outside.py']}
-    assert resolve_mcp_server_args(spec, str(config_dir)) == spec
+    with caplog.at_level(logging.WARNING, logger='channelmaster.config'):
+        assert resolve_mcp_server_args(spec, str(config_dir)) == spec
+    assert any('../outside.py' in r.getMessage() and 'leaves the config folder' in r.getMessage()
+               for r in caplog.records)
+
+
+def test_missing_mcp_script_under_the_mcp_folder_is_unchanged_with_a_warning(tmp_path, caplog):
+    import logging
+    (tmp_path / 'mcp').mkdir()
+    spec = {'command': 'python3', 'args': ['mcp/deplyo.py']}
+    with caplog.at_level(logging.WARNING, logger='channelmaster.config'):
+        assert resolve_mcp_server_args(spec, str(tmp_path)) == spec
+    assert any('mcp/deplyo.py' in r.getMessage() and 'not found' in r.getMessage() for r in caplog.records)
 
 
 def test_resolving_mcp_args_leaves_the_given_spec_alone(tmp_path):
