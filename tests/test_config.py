@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-from channelmaster.config import ConfigError, load_config, derive_ws_url
+from channelmaster.config import ConfigError, load_config, derive_ws_url, resolve_mcp_server_args
 
 
 def _write_config(tmpdir, body):
@@ -828,3 +828,54 @@ def test_repo_named_documents_without_path_is_refused(tmp_path):
                                                 'repos': [{'url': 'git@example.com:org/documents.git'}]}}})
     with pytest.raises(ConfigError, match='documents'):
         load_config(_write_config(str(tmp_path), body))
+
+
+# ── MCP server script paths resolve against the config folder ───────────────
+
+
+def test_relative_mcp_script_becomes_absolute(tmp_path):
+    (tmp_path / 'mcp').mkdir()
+    (tmp_path / 'mcp' / 'deploy.py').write_text('')
+    spec = {'command': 'python3', 'args': ['mcp/deploy.py', '--read-only']}
+    assert resolve_mcp_server_args(spec, str(tmp_path))['args'] == [
+        str(tmp_path / 'mcp' / 'deploy.py'), '--read-only']
+
+
+def test_absolute_and_non_path_args_are_unchanged(tmp_path):
+    spec = {'command': 'node', 'args': ['/opt/mcp/github/index.js', 'serve']}
+    assert resolve_mcp_server_args(spec, str(tmp_path)) == spec
+
+
+def test_spec_without_args_is_unchanged(tmp_path):
+    assert resolve_mcp_server_args({'command': 'x'}, str(tmp_path)) == {'command': 'x'}
+
+
+def test_mcp_arg_outside_the_config_folder_is_unchanged(tmp_path):
+    """Only what the config folder holds is shipped to the k3s pod, so a
+    `../` path is left as written, as the extension bundle leaves it."""
+    config_dir = tmp_path / 'config'
+    config_dir.mkdir()
+    (tmp_path / 'outside.py').write_text('')
+    spec = {'command': 'python3', 'args': ['../outside.py']}
+    assert resolve_mcp_server_args(spec, str(config_dir)) == spec
+
+
+def test_resolving_mcp_args_leaves_the_given_spec_alone(tmp_path):
+    (tmp_path / 'deploy.py').write_text('')
+    args = ['deploy.py']
+    spec = {'command': 'python3', 'args': args}
+    resolve_mcp_server_args(spec, str(tmp_path))
+    assert spec == {'command': 'python3', 'args': ['deploy.py']}
+    assert spec['args'] is args
+
+
+def test_load_config_resolves_mcp_args(tmp_path):
+    import yaml
+    (tmp_path / 'mcp').mkdir()
+    (tmp_path / 'mcp' / 'deploy.py').write_text('')
+    body = yaml.safe_dump({'tt': {'url': 'http://localhost:8888/api/v1'}, 'auth': {'mode': 'env'},
+                           'roles': {'a': {'role': 'test role',
+                                           'mcp_servers': {'deploy': {'command': 'python3',
+                                                                      'args': ['mcp/deploy.py']}}}}})
+    config = load_config(_write_config(str(tmp_path), body))
+    assert config['roles']['a']['mcp_servers']['deploy']['args'][0] == str(tmp_path / 'mcp' / 'deploy.py')

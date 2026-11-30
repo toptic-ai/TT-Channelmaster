@@ -9,6 +9,7 @@ from urllib.parse import urlparse, urlunparse
 import yaml
 
 from channelmaster import heartbeat as heartbeat_module
+from channelmaster.extension_bundle import inside_config_dir
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,32 @@ def repo_dir_name(repo: dict) -> str:
     if name.endswith(_GIT_SUFFIX):
         name = name[:-len(_GIT_SUFFIX)]
     return re.split(r'[/:]', name)[-1]
+
+
+def resolve_mcp_server_args(spec: dict, config_dir: str) -> dict:
+    """A copy of an `mcp_servers` spec whose args name config-folder files by absolute path.
+
+    Claude Code starts the server in the agent's workdir, so a script written
+    as `mcp/deploy.py` would be looked up there and missed; skills and plugins
+    already resolve against the config folder. An arg counts as a path only
+    when it names an existing file or folder below the config folder, the rule
+    the extension bundle uses to decide what ships to k3s, so flags, absolute
+    paths and plain values pass through unchanged. The given spec is not touched.
+    """
+    resolved = dict(spec)
+    args = spec.get('args')
+    if not isinstance(args, list):
+        return resolved
+    resolved_args = []
+    for arg in args:
+        if isinstance(arg, str) and not os.path.isabs(arg):
+            inside = inside_config_dir(arg)
+            if inside is not None and os.path.exists(os.path.join(config_dir, inside)):
+                arg = os.path.abspath(os.path.join(config_dir, inside))
+        resolved_args.append(arg)
+    resolved['args'] = resolved_args
+    return resolved
+
 
 _VALID_CLAUDE_MODES = ('on_demand', 'channels')
 # Profile keys the user token store AND docker compose project name AND
@@ -184,6 +211,15 @@ def load_config(path='channelmaster.yaml'):
             agent['_included_content'] = loaded
 
     _validate(config)
+
+    # After validation, which guarantees every mcp_servers entry is a dict.
+    for agent in config['roles'].values():
+        mcp_servers = agent.get('mcp_servers')
+        if mcp_servers:
+            resolved_servers = {}
+            for srv_name, spec in mcp_servers.items():
+                resolved_servers[srv_name] = resolve_mcp_server_args(spec, config_dir)
+            agent['mcp_servers'] = resolved_servers
 
     logger.info(f"Loaded config from {path}")
     return config

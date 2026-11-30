@@ -54,10 +54,15 @@ class ExtensionBundleError(Exception):
     or the archive is too large to ship."""
 
 
-def _inside_config_dir(path: str) -> str | None:
+def inside_config_dir(path: str) -> str | None:
     """The normalized form of a relative path if it names something below the
     config folder, else None. The folder itself does not count: shipping it
-    would pack the whole config."""
+    would pack the whole config.
+
+    This is the single rule for what counts as a config-folder path. Both the
+    config loader (which makes such MCP args absolute) and this bundle (which
+    ships them to k3s) use it, so every path the loader resolves is one the
+    pod receives."""
     normalized = os.path.normpath(path)
     if normalized == os.curdir or normalized == os.pardir or normalized.startswith(os.pardir + os.sep):
         return None
@@ -75,7 +80,7 @@ def _role_paths(role_name: str, role: dict, config_dir: str) -> set[str]:
             # Absolute paths point into the image, not the config folder.
             if os.path.isabs(entry):
                 continue
-            normalized = _inside_config_dir(entry)
+            normalized = inside_config_dir(entry)
             # Docker mounts only the config folder, so a path outside it
             # cannot work there either; refuse it here instead of shipping
             # something that only k3s would see.
@@ -97,7 +102,7 @@ def _role_paths(role_name: str, role: dict, config_dir: str) -> set[str]:
         for arg in spec['args']:
             if not isinstance(arg, str) or os.path.isabs(arg):
                 continue
-            normalized = _inside_config_dir(arg)
+            normalized = inside_config_dir(arg)
             if normalized is not None and os.path.exists(os.path.join(config_dir, normalized)):
                 paths.add(normalized)
     return paths
