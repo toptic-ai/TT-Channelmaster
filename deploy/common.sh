@@ -679,3 +679,37 @@ build_docker_image() {
     fi
 }
 
+# ── Extension files (k3s) ────────────────────────────────────────────────────
+
+# On k3s only the resolved channelmaster.yaml reaches the pod, so the files the
+# roles list under skills, plugins and mcp_servers travel packed in this
+# archive, shipped as a ConfigMap and unpacked by docker/extensions.sh. Must
+# match EXTENSIONS_ARCHIVE_NAME in channelmaster/extension_bundle.py, which
+# writes it.
+EXTENSIONS_ARCHIVE_NAME="extensions.tar.gz"
+
+# Pack the extension files of the config in <config_dir> into
+# <overlay_dir>/extensions.tar.gz, or leave no archive there when the roles
+# reference none. Both paths must be absolute: the packer runs from REPO_ROOT.
+# On a missing or out-of-folder file, or an archive too large for a ConfigMap,
+# prints the error and returns 1.
+prepare_extension_bundle() {
+    local config_dir=$1 overlay_dir=$2
+    local archive="${overlay_dir}/${EXTENSIONS_ARCHIVE_NAME}"
+    local output
+
+    # The overlay folder outlives deploys, and the packer writes nothing when
+    # there is nothing to pack: an archive left by an earlier deploy would
+    # otherwise ship extensions the config no longer lists.
+    rm -f "$archive"
+    if ! output=$(cd "$REPO_ROOT" && python3 -m channelmaster.extension_bundle "$config_dir" "$archive" 2>&1); then
+        fail "Extension files: ${output#error: }"
+        return 1
+    fi
+    if [ -f "$archive" ]; then
+        ok "Extension files packed ($(wc -c < "$archive") bytes)"
+    else
+        info "No extension files to ship"
+    fi
+}
+

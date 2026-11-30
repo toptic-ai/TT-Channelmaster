@@ -30,12 +30,27 @@ MCP_DIR_NAME = 'mcp'
 ANNOTATION_MAX_BYTES = 256 * 1024
 # Room in that annotation for everything but the archive: the annotation key,
 # the ConfigMap's name, namespace, labels, data key and JSON punctuation.
+# Measured at 369 bytes with a 63-character profile, the longest a label value
+# allows, so this leaves ample margin.
 MANIFEST_ALLOWANCE_BYTES = 4 * 1024
 # The archive sits in `binaryData`, base64-encoded: every 3 bytes become 4.
 _BASE64_INPUT_BLOCK = 3
 _BASE64_OUTPUT_BLOCK = 4
-# Largest archive whose ConfigMap still passes client-side `kubectl apply`.
-CONFIGMAP_MAX_BYTES = (ANNOTATION_MAX_BYTES - MANIFEST_ALLOWANCE_BYTES) * _BASE64_INPUT_BLOCK // _BASE64_OUTPUT_BLOCK
+# kustomize writes that base64 as a YAML block in lines of this many characters
+# (seen in `kubectl kustomize` output of kustomize v5.7.1, kubectl v1.34).
+# `kubectl apply -k` parses that YAML, so the value keeps a newline per line,
+# and the annotation holds it as JSON, where each newline is the two-byte
+# escape `\n`. This follows the kustomize/kubectl code path; it has not been
+# observed on an API server.
+_KUSTOMIZE_BASE64_LINE_LENGTH = 70
+_JSON_ESCAPED_NEWLINE_BYTES = 2
+# Annotation bytes one full line of base64 costs, its escaped newline included.
+_ANNOTATION_BYTES_PER_BASE64_LINE = _KUSTOMIZE_BASE64_LINE_LENGTH + _JSON_ESCAPED_NEWLINE_BYTES
+# Whole lines of base64 that fit next to the rest of the manifest.
+_MAX_BASE64_LINES = (ANNOTATION_MAX_BYTES - MANIFEST_ALLOWANCE_BYTES) // _ANNOTATION_BYTES_PER_BASE64_LINE
+# Largest archive whose ConfigMap still passes client-side `kubectl apply`:
+# whole base64 blocks only, so its encoding never runs past those lines.
+CONFIGMAP_MAX_BYTES = (_MAX_BASE64_LINES * _KUSTOMIZE_BASE64_LINE_LENGTH // _BASE64_OUTPUT_BLOCK) * _BASE64_INPUT_BLOCK
 CONFIG_FILE_NAME = 'channelmaster.yaml'
 
 # Role fields whose entries are paths that must exist in the config folder.
@@ -126,11 +141,16 @@ def collect_extension_paths(config: dict, config_dir: str) -> list[str]:
     plugins and MCP server args reference, plus the mcp/ folder if present.
 
     Raises ExtensionBundleError naming the role and the path when a skill or
-    plugin is missing or lies outside the config folder.
+    plugin is missing or lies outside the config folder. The config file itself
+    is never collected.
     """
     paths = set()
     for role_name, role in (config.get('roles') or {}).items():
         paths |= _role_paths(role_name, role or {}, config_dir)
+    # The pod already has channelmaster.yaml through its own mount, and
+    # unpacking a copy would make the entrypoint's tar try to overwrite that
+    # read-only file and stop the container.
+    paths.discard(CONFIG_FILE_NAME)
     if os.path.isdir(os.path.join(config_dir, MCP_DIR_NAME)):
         paths.add(MCP_DIR_NAME)
     return _drop_covered(paths)

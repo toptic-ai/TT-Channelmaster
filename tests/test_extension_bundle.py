@@ -2,6 +2,7 @@
 reference, and the archive the k3s deploy ships them in."""
 
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -17,6 +18,15 @@ from channelmaster.extension_bundle import (EXTENSIONS_ARCHIVE_NAME, ExtensionBu
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 _CONFIG_FILE_NAME = 'channelmaster.yaml'
+# Line length of the base64 in `kubectl kustomize` output (kustomize v5.7.1,
+# kubectl v1.34), counted in the rendered ConfigMap.
+_KUSTOMIZE_BASE64_LINE_LENGTH = 70
+# Bytes of the last-applied-configuration annotation that are not the archive's
+# base64 or its escaped newlines: the annotation key plus the ConfigMap's
+# apiVersion, kind, name, namespace, instance label and data key as compact
+# JSON. Measured on a rendered overlay with a 63-character profile, the longest
+# a label value allows.
+_MEASURED_NON_ARCHIVE_ANNOTATION_BYTES = 369
 
 # A role that uses every kind of extension: a skill, a plugin, and an MCP
 # server whose args name a file under the config folder plus a plain flag.
@@ -103,6 +113,15 @@ def test_a_path_inside_a_collected_folder_is_not_listed_twice(config_dir):
     assert collect_extension_paths(config, str(config_dir)) == ['mcp', 'mcp-tools', 'skills/commit']
 
 
+def test_the_config_file_itself_is_not_collected(config_dir):
+    # The pod gets channelmaster.yaml through its own mount; packing it would
+    # make the entrypoint's tar try to overwrite that mount.
+    (config_dir / _CONFIG_FILE_NAME).write_text('roles: {}\n')
+    config = {'roles': {'a': {'mcp_servers': {'cfg': {'command': 'python3',
+                                                      'args': ['mcp/deploy.py', './channelmaster.yaml']}}}}}
+    assert collect_extension_paths(config, str(config_dir)) == ['mcp']
+
+
 # Building the archive
 
 def test_bundle_round_trips_the_tree(config_dir, tmp_path):
@@ -147,11 +166,19 @@ def test_oversized_bundle_raises_with_size_and_limit(config_dir, tmp_path, monke
 
 
 def test_largest_archive_base64_encoded_fits_the_annotation_limit():
-    # Client-side `kubectl apply` stores the ConfigMap, archive base64-encoded,
-    # in an annotation; an archive at the limit must leave room for the rest.
-    encoded = len(base64.b64encode(bytes(extension_bundle.CONFIGMAP_MAX_BYTES)))
-    assert encoded < extension_bundle.ANNOTATION_MAX_BYTES
-    assert encoded + extension_bundle.MANIFEST_ALLOWANCE_BYTES <= extension_bundle.ANNOTATION_MAX_BYTES
+    # Client-side `kubectl apply` stores the ConfigMap as JSON in the
+    # last-applied-configuration annotation. kustomize writes the archive's
+    # base64 in lines of 70 characters, and JSON escapes each newline as `\n`.
+    # Rebuild that value here, independently of the module's formula, and add
+    # the rest of the manifest as measured from `kubectl kustomize` output.
+    encoded = base64.b64encode(bytes(extension_bundle.CONFIGMAP_MAX_BYTES)).decode()
+    lines = [encoded[start:start + _KUSTOMIZE_BASE64_LINE_LENGTH]
+             for start in range(0, len(encoded), _KUSTOMIZE_BASE64_LINE_LENGTH)]
+    # A trailing newline too, so the estimate errs on the large side.
+    annotation_value = json.dumps('\n'.join(lines) + '\n')
+    total = len(annotation_value) + _MEASURED_NON_ARCHIVE_ANNOTATION_BYTES
+    assert total <= extension_bundle.ANNOTATION_MAX_BYTES
+    assert _MEASURED_NON_ARCHIVE_ANNOTATION_BYTES <= extension_bundle.MANIFEST_ALLOWANCE_BYTES
 
 
 # Command line

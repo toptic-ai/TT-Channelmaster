@@ -57,6 +57,11 @@ spec:
             - name: config
               mountPath: /app/config/channelmaster.yaml
               subPath: channelmaster.yaml
+            # The roles' skills, plugins and MCP scripts as one archive;
+            # docker/entrypoint.sh unpacks it into /app/config.
+            - name: config-extensions
+              mountPath: /tmp/.config-extensions
+              readOnly: true
             - name: workdirs
               mountPath: /app/agents
             - name: claude-config
@@ -84,6 +89,12 @@ spec:
         - name: config
           configMap:
             name: channelmaster-config
+        # deploy/k8s.sh generates this ConfigMap only for a config whose roles
+        # reference extension files; without it the volume is an empty folder.
+        - name: config-extensions
+          configMap:
+            name: channelmaster-extensions
+            optional: true
         - name: mcp-server
           configMap:
             name: toptic-mcp

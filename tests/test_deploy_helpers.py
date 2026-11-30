@@ -3,17 +3,22 @@
 Each test sources common.sh in a fresh bash and calls one helper. kubectl,
 bao and curl are replaced by stand-ins on PATH that record their argv and
 stdin, so the tests run offline and can check that no secret is passed as
-an argument (argv is readable by every process on the host).
+an argument (argv is readable by every process on the host). The extension
+bundle tests put the test interpreter on PATH as python3 instead.
 """
 
 import json
 import os
 import shlex
 import subprocess
+import sys
+import tarfile
 import textwrap
 
 import pytest
 import yaml
+
+from channelmaster.extension_bundle import EXTENSIONS_ARCHIVE_NAME
 
 _REPO_ROOT = os.path.join(os.path.dirname(__file__), '..')
 _COMMON_SH = os.path.abspath(os.path.join(_REPO_ROOT, 'deploy', 'common.sh'))
@@ -134,3 +139,62 @@ def test_yaml_single_quoted_round_trips(bin_dir, value):
     result = _run(f'yaml_single_quoted {shlex.quote(value)}', bin_dir)
     assert result.returncode == 0, result.stderr
     assert yaml.safe_load(result.stdout) == value
+
+
+# Extension bundle
+
+@pytest.fixture
+def pyyaml_python3(bin_dir):
+    """`python3` on the helper's PATH is the interpreter running these tests,
+    which has PyYAML; the system python3 the PATH would otherwise find may not."""
+    path = bin_dir / 'python3'
+    path.write_text(f'#!/bin/bash\nexec "{sys.executable}" "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def _extension_config(tmp_path, skills):
+    """A config folder holding skills/commit whose one role lists `skills`,
+    and an empty overlay folder."""
+    config_dir = tmp_path / 'config'
+    skill_dir = config_dir / 'skills' / 'commit'
+    skill_dir.mkdir(parents=True)
+    (skill_dir / 'SKILL.md').write_text('# Commit skill\n')
+    (config_dir / 'channelmaster.yaml').write_text(yaml.safe_dump({'roles': {'tester': {'skills': skills}}}))
+    overlay = tmp_path / 'overlay'
+    overlay.mkdir()
+    return config_dir, overlay
+
+
+def _prepare(config_dir, overlay, bin_dir):
+    return _run(f'prepare_extension_bundle {shlex.quote(str(config_dir))} {shlex.quote(str(overlay))}', bin_dir)
+
+
+def test_prepare_extension_bundle_writes_the_archive(bin_dir, pyyaml_python3, tmp_path):
+    config_dir, overlay = _extension_config(tmp_path, ['skills/commit'])
+    result = _prepare(config_dir, overlay, bin_dir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (overlay / EXTENSIONS_ARCHIVE_NAME).exists()
+    with tarfile.open(overlay / EXTENSIONS_ARCHIVE_NAME) as tar:
+        assert 'skills/commit/SKILL.md' in tar.getnames()
+
+
+def test_prepare_extension_bundle_removes_a_stale_archive(bin_dir, pyyaml_python3, tmp_path):
+    config_dir, overlay = _extension_config(tmp_path, [])
+    (overlay / EXTENSIONS_ARCHIVE_NAME).write_bytes(b'archive from an earlier deploy')
+    result = _prepare(config_dir, overlay, bin_dir)
+    assert result.returncode == 0 and not (overlay / EXTENSIONS_ARCHIVE_NAME).exists(), result.stdout + result.stderr
+
+
+def test_prepare_extension_bundle_fails_on_a_missing_file(bin_dir, pyyaml_python3, tmp_path):
+    config_dir, overlay = _extension_config(tmp_path, ['skills/nope'])
+    result = _prepare(config_dir, overlay, bin_dir)
+    assert result.returncode != 0 and 'skills/nope' in result.stdout + result.stderr
+    assert not (overlay / EXTENSIONS_ARCHIVE_NAME).exists()
+
+
+def test_archive_name_matches_the_packer(bin_dir):
+    # deploy/k8s.sh names the ConfigMap entry after the file the packer writes.
+    result = _run('printf %s "$EXTENSIONS_ARCHIVE_NAME"', bin_dir)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == EXTENSIONS_ARCHIVE_NAME
