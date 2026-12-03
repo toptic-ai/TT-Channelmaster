@@ -1,6 +1,7 @@
-Heartbeat check-in. toptic.ai doesn't send task changes to your session as
-events yet, so a handoff to you (a task assigned to you, a task sent back, a
-comment on your task) only reaches you through this check. Chat messages and
+Heartbeat check-in. Events wake you; this check catches anything missed. A
+task assigned to you arrives as a task event, but other task changes (a task
+sent back, a comment on your task) don't come as events yet and only reach you
+through this check. Chat messages and
 topic posts do arrive live as events; their notifications are not work for
 this check-in.
 

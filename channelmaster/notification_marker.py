@@ -3,9 +3,9 @@
 Called by ChannelBusServer via its on_ack callback: once channel.py has
 successfully pushed an event into the Claude Code session (ack received),
 we mark the corresponding TT notification as read, for events that carry
-a notification_id. toptic.ai doesn't send such events yet (its event
-stream has chat messages and topic posts only), so for now agents mark
-what they handled themselves.
+a notification_id. Of toptic.ai's events only a task assignment carries
+one; for chat messages and topic posts agents mark what they handled
+themselves.
 
 Failures are swallowed: this is housekeeping, not critical path. If the
 TT API is down, the backlog grows a little longer; the agent still works.

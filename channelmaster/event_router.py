@@ -76,6 +76,28 @@ class Classification:
     origin: str = ''
 
 
+def describe_task_event(action: str, author: str, task_id: str, content: dict) -> str:
+    """The line an agent reads for a task event, e.g.
+    'tt-manager@jakob assigned you task 86 "Fire channel event" (P1, In Progress).'"""
+    title = content.get('title') or ''
+    lane = content.get('lane') or {}
+    lane_name = ''
+    if isinstance(lane, dict):
+        lane_name = lane.get('name') or ''
+    details = ', '.join(part for part in (content.get('priority') or '', lane_name) if part)
+    if action == 'assigned':
+        text = f"{author or 'Someone'} assigned you task {task_id}"
+    else:
+        text = f"Task {task_id} {action or 'changed'}"
+        if author:
+            text += f" by {author}"
+    if title:
+        text += f' "{title}"'
+    if details:
+        text += f" ({details})"
+    return text + '.'
+
+
 def classify_event(agent_name: str, event_data: dict) -> Classification:
     """Classify a raw WebSocket event into a structured Classification.
 
@@ -296,19 +318,19 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
 
     if content_type == 'task':
         action = content.get('action', '')
-        task_title = content.get('title') or ''
         return Classification(
             urgency=Urgency.HIGH,
             event_type='task',
             author=author,
             author_type=author_type,
             summary=f"Task {action or 'event'} from {author}".strip(),
-            body=task_title,
+            body=describe_task_event(action, author, task_id, content),
             chat_id=chat_id,
             chat_kind=chat_kind,
             message_id=message_id,
             project_id=project_id,
-            task_id=task_id or message_id,
+            # No fallback to message_id: on a task event that is the notification's pk, not a task
+            task_id=task_id,
             notification_id=notification_id,
             ts=ts,
             raw=event_data,

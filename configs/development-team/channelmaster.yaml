@@ -11,10 +11,10 @@
 #   or sends it back → Tester passes it and moves it to Done, or sends it back
 #   to the Developer → the owner merges. Agents never merge.
 #
-# Handoffs travel by heartbeat: toptic.ai doesn't push task changes or
-# notifications to the sessions as events yet (only chat messages and topic
-# posts), so every role checks its notifications every 15 minutes, and the
-# manager sweeps the board every hour. A check-in with nothing new ends
+# Events wake the sessions; the heartbeat catches anything missed. toptic.ai
+# pushes chat messages, topic posts and a task assigned to the agent as
+# events, but not lane moves or task comments yet, so every role checks its
+# notifications every 15 minutes, and the manager sweeps the board every hour. A check-in with nothing new ends
 # after its first tool call: agents mark chat notifications read as they
 # handle the chat, which arrives live.
 #

@@ -1,6 +1,6 @@
-Heartbeat check-in. toptic.ai doesn't send task changes to your session as
-events yet, so news on the board only reaches you through this check and the
-hourly board sweep. Chat messages and topic posts do arrive live as events;
+Heartbeat check-in. Events wake you; this check catches anything missed. A
+task assigned to you arrives as a task event, but other news on the board only
+reaches you through this check and the hourly board sweep. Chat messages and topic posts do arrive live as events;
 their notifications are not work for this check-in.
 
 1. Call `check_notifications()` and look at three counts: `task`,

@@ -260,13 +260,14 @@ schedule and DMs should not spawn a session for every group chat message.
 
 That said, `wake_on` works for both modes. Just be aware of what gets silently dropped.
 
-**Task and notification triggers need events toptic.ai doesn't send yet.** Its event
-stream currently carries chat messages and topic posts only. The `task_*` and
-`notification` triggers below (and the automatic mark-read of a delivered event's
-notification) only fire with a toptic.ai server that publishes those events. Until then a
-role that must react to task changes uses a heartbeat that checks its notifications, as
-the development-team and solo-developer templates do; `wake_on: [task_assigned]` alone
-would never wake it.
+**Of the task and notification triggers, only `task_assigned` fires today.** toptic.ai's
+event stream carries chat messages, topic posts and a task event when someone else assigns
+a task to the agent; that event names its notification, which is marked read once the
+session has it. `task_created`, `task_completed`, `task_any` beyond assignments and
+`notification` need events toptic.ai doesn't send yet. A role that must react to other task
+changes (a lane move, a comment) still uses a heartbeat that checks its notifications, as
+the development-team and solo-developer templates do: events wake it, the heartbeat
+catches anything missed.
 
 **Available triggers:**
 
