@@ -222,21 +222,29 @@ def create_topic(title: str) -> str:
 
 @mcp.tool()
 @_tool
-def send_topic_message(topic_id: int, message: str, model: str | None = None, parent_post: int | None = None) -> str:
-    """Send a message to a topic and get the AI response.
+def send_topic_message(topic_id: int, message: str, model: str | None = None, parent_post: int | None = None,
+                       is_comment: bool = False) -> str:
+    """Send a message to a topic and get the AI response, or post it as a comment.
+
+    A comment (is_comment=True) is stored without a model answering it, so it
+    needs no model or API key: use it to add your own text to a topic. TT
+    refuses a model together with is_comment.
 
     Args:
         topic_id: The topic ID
         message: The message text
         model: AI model name, one of the names list_models returns (optional; TT then uses
-            the model last used in the topic, else the one you used last)
-        parent_post: Parent post ID to branch from (optional, uses latest post)
+            the model last used in the topic, else the one you used last). Not with is_comment.
+        parent_post: Parent post ID to branch from or reply to (optional, uses latest post)
+        is_comment: Post the message as a comment, with no AI response
     """
     payload = {"message": message}
     if model:
         payload["model"] = model
     if parent_post:
         payload["parent_post"] = parent_post
+    if is_comment:
+        payload["is_comment"] = True
     return get_client().post(f"/topics/{topic_id}/posts/", data=payload)
 
 
@@ -599,8 +607,9 @@ def respond_to_post(post_id: int, response: str) -> str:
     Use this when a post is waiting for YOUR response as the assigned
     responder (an incoming channel event with event_type post_request, or
     an entry of list_assigned_posts).
-    This is different from send_topic_message, which posts an AI-model
-    reply into a topic — respond_to_post is the user/agent response flow.
+    This is different from send_topic_message, which posts into a topic
+    for a model to answer, or as a comment — respond_to_post is the
+    user/agent response flow.
 
     Args:
         post_id: The post ID (from the event's message_id or post_id field)

@@ -458,10 +458,10 @@ def test_create_topic_sends_only_the_title(monkeypatch):
 
 def test_removed_tools_are_not_registered():
     """These tools called routes toptic.ai does not have: no edit or delete
-    for messages and posts, no edit for task comments, no plain comment
-    posts. Deleting a task comment does exist on toptic.ai (DELETE on the
-    task's comments with a comment_id); the tool is deliberately not
-    offered."""
+    for messages and posts, no edit for task comments. Comment posts go
+    through send_topic_message(is_comment=True), not a separate tool.
+    Deleting a task comment does exist on toptic.ai (DELETE on the task's
+    comments with a comment_id); the tool is deliberately not offered."""
     import server  # type: ignore
     for name in ('edit_message', 'delete_message', 'edit_post', 'delete_post',
                  'edit_task_comment', 'delete_task_comment', 'create_topic_post'):
@@ -1713,3 +1713,41 @@ def test_list_assigned_posts_reads_the_responder_queue(monkeypatch):
     server.list_assigned_posts()
 
     fake_client.get.assert_called_once_with('/posts/assigned/')
+
+
+# ── send_topic_message: comments (TT task 123) ───────────────────────────────
+
+
+def _stub_topic_post(monkeypatch):
+    import server  # type: ignore
+    fake_client = MagicMock()
+    fake_client.post.return_value = {'data': {'pk': 8623, 'type': 'comment'}}
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+    return server, fake_client
+
+
+def test_send_topic_message_posts_a_threaded_comment_without_a_model(monkeypatch):
+    """The field names are the ones aihelper's topic-comment-only accepts: message, parent_post, is_comment."""
+    server, fake_client = _stub_topic_post(monkeypatch)
+
+    server.send_topic_message(1248, "Explainer part 1", parent_post=8622, is_comment=True)
+
+    fake_client.post.assert_called_once_with(
+        "/topics/1248/posts/", data={"message": "Explainer part 1", "parent_post": 8622, "is_comment": True})
+
+
+def test_send_topic_message_posts_a_top_level_comment(monkeypatch):
+    server, fake_client = _stub_topic_post(monkeypatch)
+
+    server.send_topic_message(1248, "Agenda for Friday", is_comment=True)
+
+    assert fake_client.post.call_args.kwargs["data"] == {"message": "Agenda for Friday", "is_comment": True}
+
+
+def test_send_topic_message_to_a_model_sends_no_comment_flag(monkeypatch):
+    server, fake_client = _stub_topic_post(monkeypatch)
+
+    server.send_topic_message(1248, "Summarise this", model="claude-sonnet-5-5", parent_post=8622)
+
+    assert fake_client.post.call_args.kwargs["data"] == {
+        "message": "Summarise this", "model": "claude-sonnet-5-5", "parent_post": 8622}
