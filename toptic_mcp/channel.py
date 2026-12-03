@@ -270,6 +270,11 @@ def build_notification(event: dict[str, Any]) -> JSONRPCNotification:
     if chat_kind is not None:
         meta["chat_kind"] = str(chat_kind)
 
+    # Group names and topic titles are user-supplied: they must not break out of the attribute
+    chat_name = event.get("chat_name")
+    if chat_name:
+        meta["chat_name"] = sanitize_meta_value(str(chat_name))
+
     # `origin` flags self-driven events (heartbeats) so the agent's rendered
     # <channel> tag carries an explicit signal — distinct from chat-driven
     # events where the field is absent.
@@ -444,7 +449,9 @@ async def bus_reader(
 INSTRUCTIONS = """\
 Events from the toptic.ai chatroom arrive as structured <channel> tags
 with source="tt-channelmaster". Each event has attributes: event_type,
-chat_id, chat_kind, user, user_id, message_id, urgency, ts.
+chat_id, chat_kind, user, user_id, message_id, urgency, ts. Chat and
+topic-post events also carry chat_name, the chat's or topic's name:
+it is for reading only, always reply by chat_id.
 
 The sender reads toptic.ai, not this Claude Code transcript. Anything
 you want them to see must go through the companion `toptic` MCP

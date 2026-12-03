@@ -61,6 +61,7 @@ class Classification:
     body: str = ''         # actual message/event text
     chat_id: str = ''      # group or topic ID for reply routing
     chat_kind: str = ''    # 'dm' | 'group' | 'topic' | 'task' | 'notification' | 'system' | ''
+    chat_name: str = ''    # display name of the chat or topic, as the payload sends it; never a routing key
     message_id: str = ''   # message or post ID for targeting
     project_id: str = ''   # for task events — the project the task belongs to
     task_id: str = ''      # for task events — the task pk
@@ -165,6 +166,8 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
     topic_id = str(content.get('topic') or content.get('topic_id') or '')
     project_id = str(content.get('project') or content.get('project_id') or '')
     task_id = str(content.get('task') or content.get('task_id') or '')
+    # Chat events name their group (group_name), topic posts their topic (topic_title)
+    chat_name = str(content.get('group_name') or content.get('topic_title') or '')
 
     # Derive chat_kind. Message/reaction events carry the authoritative
     # group_type from TT (the toptic.ai server's message payload — 'friendship',
@@ -206,6 +209,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             author=author,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             notification_id=notification_id,
             topic_id=topic_id,
@@ -254,6 +258,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             body=emoji,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             notification_id=notification_id,
             topic_id=topic_id,
@@ -296,6 +301,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
                     body=post_text,
                     chat_id=chat_id,
                     chat_kind=chat_kind,
+                    chat_name=chat_name,
                     message_id=message_id,
                     post_id=post_id,
                     topic_id=topic_id,
@@ -316,6 +322,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
                 body=post_text,
                 chat_id=chat_id,
                 chat_kind=chat_kind,
+                chat_name=chat_name,
                 message_id=message_id,
                 post_id=post_id,
                 topic_id=topic_id,
@@ -332,6 +339,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             body=post_text,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             post_id=post_id,
             topic_id=topic_id,
