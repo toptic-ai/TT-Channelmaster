@@ -1,9 +1,9 @@
 Heartbeat check-in. Events wake you; this check catches anything missed. A
-task assigned to you arrives as a task event, but other task changes (a task
-sent back, a comment on your task) don't come as events yet and only reach you
-through this check. Chat messages and
-topic posts do arrive live as events; their notifications are not work for
-this check-in.
+task assigned to you arrives as a task event (a task sent back to you too: it
+is assigned to you again), but other task changes (a lane move, a comment on
+your task) don't come as events yet and only reach you through this check.
+Chat messages and topic posts do arrive live as events; their notifications
+are not work for this check-in.
 
 1. Call `check_notifications()` and look at three counts: `task`,
    `topic_and_post` and `message`. If all three are 0, nothing is new: stop
