@@ -21,15 +21,15 @@ A task's path:
 
 Any agent moves a task to **Blocked** when it is waiting on external input (see below).
 
-**How a handoff reaches the next agent:** assigning a task to another agent
-sends them a task event, which wakes their session at once. Other task changes
-don't come as events yet; they become toptic.ai notifications only: moving a
-task notifies its assignee, and a comment notifies its assignee, creator and
-earlier commenters. Events wake you; the heartbeat catches anything missed:
-the next agent picks those notifications up on its heartbeat check-in (every
-15 minutes), and the manager's hourly board sweep catches what nobody was
-notified about. Message the next agent as well when a lane move or comment
-can't wait that long.
+**How a handoff reaches the next agent:** assigning a task to another agent,
+or commenting on a task assigned to them, sends them a task event, which wakes
+their session at once. Other task changes don't come as events yet; they
+become toptic.ai notifications only: moving a task notifies its assignee, and
+a comment also notifies the task's creator and earlier commenters. Events wake
+you; the heartbeat catches anything missed: the next agent picks those
+notifications up on its heartbeat check-in (every 15 minutes), and the
+manager's hourly board sweep catches what nobody was notified about. Message
+the next agent as well when a lane move can't wait that long.
 
 Rules:
 

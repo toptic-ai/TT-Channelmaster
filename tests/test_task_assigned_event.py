@@ -1,6 +1,7 @@
-"""A task assigned to the agent (TT task 86): toptic.ai publishes a ``task`` event to the assignee's own exchange,
-and /ws/events/ hands it over as {'type': 'event', 'data': <the published body>}. Here it goes the whole way an
-agent sees it: classify_event, the bus event, and the <channel> notification channel.py pushes into the session.
+"""A task assigned to the agent (TT task 86), or a comment on it (TT task 160): toptic.ai publishes a ``task`` event
+to the assignee's own exchange, and /ws/events/ hands it over as {'type': 'event', 'data': <the published body>}.
+Here it goes the whole way an agent sees it: classify_event, the bus event, and the <channel> notification
+channel.py pushes into the session.
 """
 import json
 
@@ -66,3 +67,40 @@ def test_an_event_without_a_task_id_gets_no_task_hints():
 
     assert 'task_id' not in event
     assert 'list_task_comments' not in build_notification(event).params['content']
+
+
+# A comment on a task assigned to the agent (TT task 160), as aihelper publishes it (task_commented_event)
+COMMENTED = {
+    'type': 'event',
+    'data': json.dumps({
+        'type': 'task',
+        'content': {
+            'action': 'commented',
+            'pk': NOTIFICATION_PK + 1,
+            'notification_id': NOTIFICATION_PK + 1,
+            'task': TASK_ID,
+            'project': PROJECT_ID,
+            'title': 'Fire channel event on task assignment',
+            'priority': 'P1',
+            'lane': {'id': 12, 'name': 'Review', 'slug': 'review'},
+            'author_information': {'username': 'tt-reviewer@jakob', 'type': 'agent'},
+            'created': '2026-12-03T11:11:19.372453+00:00',
+            'comment': {'id': 510, 'excerpt': 'APPROVED. Two minor notes…'},
+        },
+    }),
+}
+
+
+def test_a_comment_wakes_the_agent_with_the_commenter_and_an_excerpt():
+    classification = classify_event('tt-developer@jakob', COMMENTED)
+
+    assert classification.event_type == 'task'
+    assert classification.urgency == Urgency.HIGH
+    assert matches_wake_on(classification, ['task_commented'])
+    assert not matches_wake_on(classification, ['task_assigned'])
+    assert not matches_wake_on(classify_event('tt-developer@jakob', ASSIGNED), ['task_commented'])
+    assert classification.body == ('tt-reviewer@jakob commented on task 86 '
+                                   '"Fire channel event on task assignment" (P1, Review): '
+                                   '"APPROVED. Two minor notes…"')
+    params = build_notification(_serialize_event(1, classification)).params
+    assert f'list_task_comments(project_id={PROJECT_ID}, task_id={TASK_ID})' in params['content']

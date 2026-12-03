@@ -60,6 +60,7 @@ _VALID_WAKE_ON = {
     'reaction_received',    # emoji reaction on a message
     'post_request',         # topic post assigned to this agent as responder
     'task_assigned',        # task assigned to this agent
+    'task_commented',       # comment on a task assigned to this agent
     'task_created',         # any task created in the project
     'task_completed',       # any task moved to done
     'task_any',             # any task event

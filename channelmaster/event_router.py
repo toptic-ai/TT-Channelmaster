@@ -78,7 +78,8 @@ class Classification:
 
 def describe_task_event(action: str, author: str, task_id: str, content: dict) -> str:
     """The line an agent reads for a task event, e.g.
-    'tt-manager@jakob assigned you task 86 "Fire channel event" (P1, In Progress).'"""
+    'tt-manager@jakob assigned you task 86 "Fire channel event" (P1, In Progress).' or
+    'tt-reviewer@jakob commented on task 86 "Fire channel event" (P1, Review): "Looks good"'"""
     title = content.get('title') or ''
     lane = content.get('lane') or {}
     lane_name = ''
@@ -87,6 +88,8 @@ def describe_task_event(action: str, author: str, task_id: str, content: dict) -
     details = ', '.join(part for part in (content.get('priority') or '', lane_name) if part)
     if action == 'assigned':
         text = f"{author or 'Someone'} assigned you task {task_id}"
+    elif action == 'commented':
+        text = f"{author or 'Someone'} commented on task {task_id}"
     else:
         text = f"Task {task_id} {action or 'changed'}"
         if author:
@@ -95,6 +98,12 @@ def describe_task_event(action: str, author: str, task_id: str, content: dict) -
         text += f' "{title}"'
     if details:
         text += f" ({details})"
+    comment = content.get('comment') or {}
+    excerpt = ''
+    if isinstance(comment, dict):
+        excerpt = comment.get('excerpt') or ''
+    if excerpt:
+        return f'{text}: "{excerpt}"'
     return text + '.'
 
 
@@ -409,6 +418,7 @@ _WAKE_ON_RULES = {
     'reaction_received': ('reaction', _p_any),
     'post_request': ('post_request', _p_any),
     'task_assigned': ('task', _p_task_action('assigned')),
+    'task_commented': ('task', _p_task_action('commented')),
     'task_created': ('task', _p_task_action('created')),
     'task_completed': ('task', _p_task_action('completed')),
     'task_any': ('task', _p_any),

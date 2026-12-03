@@ -12,10 +12,10 @@
 #   to the Developer → the owner merges. Agents never merge.
 #
 # Events wake the sessions; the heartbeat catches anything missed. toptic.ai
-# pushes chat messages, topic posts and a task assigned to the agent as
-# events, but not lane moves or task comments yet, so every role checks its
-# notifications every 15 minutes, and the manager sweeps the board every hour. A check-in with nothing new ends
-# after its first tool call: agents mark chat notifications read as they
+# pushes chat messages, topic posts, a task assigned to the agent and a
+# comment on it as events, but not lane moves yet, so every role checks its
+# notifications every 15 minutes, and the manager sweeps the board every
+# hour. A check-in with nothing new ends after its first tool call: agents mark chat notifications read as they
 # handle the chat, which arrives live.
 #
 # Run it:

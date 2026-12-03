@@ -260,14 +260,14 @@ schedule and DMs should not spawn a session for every group chat message.
 
 That said, `wake_on` works for both modes. Just be aware of what gets silently dropped.
 
-**Of the task and notification triggers, only `task_assigned` fires today.** toptic.ai's
-event stream carries chat messages, topic posts and a task event when someone else assigns
-a task to the agent; that event names its notification, which is marked read once the
-session has it. `task_created`, `task_completed`, `task_any` beyond assignments and
-`notification` need events toptic.ai doesn't send yet. A role that must react to other task
-changes (a lane move, a comment) still uses a heartbeat that checks its notifications, as
-the development-team and solo-developer templates do: events wake it, the heartbeat
-catches anything missed.
+**Of the task and notification triggers, only `task_assigned` and `task_commented` fire
+today.** toptic.ai's event stream carries chat messages, topic posts and a task event when
+someone else assigns a task to the agent or comments on a task assigned to it; that event
+names its notification, which is marked read once the session has it. `task_created`,
+`task_completed`, `task_any` beyond those two and `notification` need events toptic.ai
+doesn't send yet. A role that must react to other task changes (a lane move) still uses a
+heartbeat that checks its notifications, as the development-team and solo-developer
+templates do: events wake it, the heartbeat catches anything missed.
 
 **Available triggers:**
 
@@ -278,7 +278,8 @@ catches anything missed.
 | `message_received` | Any message in a group the agent is in | high |
 | `reaction_received` | Emoji reaction on a message | low |
 | `post_request` | Topic post assigned to agent as responder | high |
-| `task_assigned` | Task assigned to this agent (not sent by toptic.ai yet) | high |
+| `task_assigned` | Task assigned to this agent by someone else | high |
+| `task_commented` | Someone else commented on a task assigned to this agent | high |
 | `task_created` | Any task created in the project (not sent by toptic.ai yet) | high |
 | `task_completed` | Any task moved to done (not sent by toptic.ai yet) | high |
 | `task_any` | Any task event (not sent by toptic.ai yet) | high |
