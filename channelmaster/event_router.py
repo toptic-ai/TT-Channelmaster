@@ -76,6 +76,21 @@ class Classification:
     origin: str = ''
 
 
+def is_mention(agent_name: str, content: dict, text: str) -> bool:
+    """Whether a message mentions the agent: toptic.ai decides it and sends the mentioned chat members' usernames
+    as ``mentions`` with each message (a name standing on its own, case-insensitive), so every agent and the
+    inbox agree.
+
+    TODO: remove the fallback when the first toptic.ai (aihelper) release with ``mentions`` in message events is
+    deployed (TT task 156). Until then an older server sends no ``mentions``, and today's rule applies: the text
+    contains ``@<agent_name>``, which also matches a longer name or an e-mail address.
+    """
+    mentions = content.get('mentions')
+    if isinstance(mentions, list):
+        return agent_name.casefold() in {str(username).casefold() for username in mentions}
+    return f'@{agent_name}' in text
+
+
 def classify_event(agent_name: str, event_data: dict) -> Classification:
     """Classify a raw WebSocket event into a structured Classification.
 
@@ -147,7 +162,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
 
     if content_type == 'message':
         text = content.get('text') or content.get('message') or ''
-        mention = f'@{agent_name}' in text
+        mention = is_mention(agent_name, content, text)
         # Attached docs (from the toptic.ai server's message payload). Empty/missing
         # is normal; non-list values get coerced to [] so downstream code
         # never has to defend against a malformed payload.
