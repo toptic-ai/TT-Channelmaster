@@ -49,6 +49,19 @@ def test_sanitize_strips_newlines_and_semicolons():
     assert channel.sanitize_meta_value("a; b") == "a_ b"
 
 
+def test_sanitize_strips_control_characters_and_unicode_line_breaks():
+    """Each of these can start what looks like a new line inside the tag in some renderer."""
+    value = "a\tb\x00c\x1bd\u2028e\u0085f\x7fg\u2029h"
+
+    assert channel.sanitize_meta_value(value) == "a_b_c_d_e_f_g_h"
+
+
+def test_sanitize_keeps_printable_unicode():
+    name = "Zürich-Team 開発 🚀 jakob ↔ tt-developer@jakob"
+
+    assert channel.sanitize_meta_value(name) == name
+
+
 def test_sanitize_none_returns_none():
     assert channel.sanitize_meta_value(None) is None
 
