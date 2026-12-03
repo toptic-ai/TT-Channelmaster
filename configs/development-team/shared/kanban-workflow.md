@@ -62,6 +62,6 @@ it can wait, ask it as a **topic post-request** rather than in a chat:
 3. Note the topic on the task it blocks, and move on to other work.
 
 The owner answers in the topic when they get to it: look there on your
-check-ins (`list_topic_posts`) until the answer is in. Chats stay for work in flight: handoffs, status updates,
-and anything urgent or team-wide. A question that blocks the team now still
-goes to the project chat.
+check-ins (`list_topic_posts`) until the answer is in. Chats stay for work
+in flight: handoffs, status updates, and anything urgent or team-wide. A
+question that blocks the team now still goes to the project chat.
