@@ -47,3 +47,21 @@ requirements, external dependency):
 3. Post in project chat asking for unblocking.
 4. Pick up the next available task from Backlog — this is an **exception** to
    one-task-at-a-time when you're otherwise blocked.
+
+## Questions for the owner that can wait
+
+When you need a decision or clarification that only the owner can give, and
+it can wait, ask it as a **topic post-request** rather than in a chat:
+
+1. Open a topic for it (`create_topic`), or reuse one already about the same
+   subject.
+2. Post the question there with `request_post_response(topic_id, text,
+   responder_username=<the owner>)`. Give the context the owner needs to
+   answer without reading anything else, and the options with your
+   recommendation.
+3. Note the topic on the task it blocks, and move on to other work.
+
+The owner answers in the topic when they get to it: look there on your
+check-ins (`list_topic_posts`) until the answer is in. Chats stay for work in flight: handoffs, status updates,
+and anything urgent or team-wide. A question that blocks the team now still
+goes to the project chat.
