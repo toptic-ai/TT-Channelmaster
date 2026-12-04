@@ -1751,3 +1751,81 @@ def test_send_topic_message_to_a_model_sends_no_comment_flag(monkeypatch):
 
     assert fake_client.post.call_args.kwargs["data"] == {
         "message": "Summarise this", "model": "claude-sonnet-5-5", "parent_post": 8622}
+
+
+# Task document links (TT task 173): mirror GET/POST/DELETE /projects/<pk>/tasks/<task_pk>/documents/
+
+
+def _fake_client(monkeypatch):
+    import server  # type: ignore
+    fake_client = MagicMock()
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+    return fake_client
+
+
+def test_list_task_documents_reads_the_tasks_links(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = {'data': [{'id': 9, 'document_id': 812, 'title': 'Design: search overhaul'}]}
+
+    result = server.list_task_documents(project_id=2, task_id=164)
+
+    fake_client.get.assert_called_once_with('/projects/2/tasks/164/documents/')
+    assert '"document_id": 812' in result
+
+
+def test_link_task_document_sends_the_document_and_the_sharing_confirmation(monkeypatch):
+    """The server defaults accept_sharing_change to false; the wrapper always says which it is."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.post.return_value = {'data': {'id': 9, 'document_id': 812}}
+
+    server.link_task_document(project_id=2, task_id=164, document_id=812)
+    server.link_task_document(project_id=2, task_id=164, document_id=812, accept_sharing_change=True)
+
+    assert [(c.args, c.kwargs) for c in fake_client.post.call_args_list] == [
+        (('/projects/2/tasks/164/documents/',), {'data': {'document_id': 812, 'accept_sharing_change': False}}),
+        (('/projects/2/tasks/164/documents/',), {'data': {'document_id': 812, 'accept_sharing_change': True}})]
+
+
+def test_unlink_task_document_deletes_the_link_by_its_id(monkeypatch):
+    """The API takes the link's id as a query param, not the document's id."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.delete.return_value = {'status': 'ok'}
+
+    server.unlink_task_document(project_id=2, task_id=164, link_id=9)
+
+    fake_client.delete.assert_called_once_with('/projects/2/tasks/164/documents/', params={'link_id': 9})
+
+
+def test_linking_a_document_the_project_cannot_see_says_how_to_resend(monkeypatch):
+    """The owner's link of an unshared document fails with 409 sharing_mismatch; the agent must read the code,
+    the message and that it can resend with accept_sharing_change, not a Python dict repr."""
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.post.side_effect = TopticAPIError(409, {
+        'code': 'sharing_mismatch',
+        'message': 'Linking "Design: search overhaul" shares it with everyone in project "TT-Development".',
+        'status': 409,
+        'details': {'resend_with': {'accept_sharing_change': True}}})
+
+    result = server.link_task_document(project_id=2, task_id=164, document_id=812)
+
+    assert result.startswith('HTTP 409:')
+    assert '"code": "sharing_mismatch"' in result
+    assert '"accept_sharing_change": true' in result
+
+
+def test_linking_someone_elses_unshared_document_is_a_readable_403(monkeypatch):
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.post.side_effect = TopticAPIError(403, {'code': 'forbidden', 'message': 'No access to this item.',
+                                                        'status': 403})
+
+    result = server.link_task_document(project_id=2, task_id=164, document_id=812)
+
+    assert result.startswith('Permission denied (403):')
+    assert '"message": "No access to this item."' in result

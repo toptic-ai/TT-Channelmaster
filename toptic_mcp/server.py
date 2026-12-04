@@ -65,17 +65,18 @@ def _fmt(data) -> str:
 
 
 def _err(e: TopticAPIError) -> str:
+    detail = e.detail
+    if isinstance(detail, dict):
+        # Server's structured error shape ({code, message, status, details?}), on any status
+        # (a task link's 403 forbidden and 409 sharing_mismatch too): JSON for agent legibility, not a dict repr.
+        detail = json.dumps(detail, indent=2)
     if e.status_code == 401:
-        return f"Auth failed (401). Token may be expired. {e.detail}"
+        return f"Auth failed (401). Token may be expired. {detail}"
     if e.status_code == 403:
-        return f"Permission denied (403): {e.detail}"
+        return f"Permission denied (403): {detail}"
     if e.status_code == 404:
-        return f"Not found (404): {e.detail}"
-    if e.status_code == 400 and isinstance(e.detail, dict):
-        # Server's structured error shape ({code, message, status, details?}).
-        # JSON-format for agent legibility instead of Python dict repr.
-        return f"HTTP 400: {json.dumps(e.detail, indent=2)}"
-    return str(e)
+        return f"Not found (404): {detail}"
+    return f"HTTP {e.status_code}: {detail}"
 
 
 def _tool(fn):
@@ -597,6 +598,54 @@ def add_task_comment(project_id: int, task_id: int, text: str) -> str:
         text: Comment text
     """
     return get_client().post(f"/projects/{project_id}/tasks/{task_id}/comments/", data={"text": text})
+
+
+@mcp.tool()
+@_tool
+def list_task_documents(project_id: int, task_id: int) -> str:
+    """List the documents, folders, topics and instructions linked to a task.
+
+    Each entry's `id` is the link's ID (for unlink_task_document); `document_id` is the item's.
+
+    Args:
+        project_id: The project ID
+        task_id: The task ID
+    """
+    return get_client().get(f"/projects/{project_id}/tasks/{task_id}/documents/")
+
+
+@mcp.tool()
+@_tool
+def link_task_document(project_id: int, task_id: int, document_id: int, accept_sharing_change: bool = False) -> str:
+    """Link a document, folder, topic or instruction to a task, e.g. a design doc to the task it is for.
+
+    Linking never widens sharing on its own. An item the project group can already see is linked as is.
+    Otherwise only the item's owner may link it, and must pass accept_sharing_change=true, which shares
+    the item (a folder: everything in it) with the project group; without it the call fails with 409
+    sharing_mismatch. Anyone else gets 403 forbidden. Linking an item that is already linked returns the
+    existing link.
+
+    Args:
+        project_id: The project ID
+        task_id: The task ID
+        document_id: The ID of the document, folder, topic or instruction
+        accept_sharing_change: Owner only: confirm that linking shares the item with the project group
+    """
+    return get_client().post(f"/projects/{project_id}/tasks/{task_id}/documents/",
+                             data={"document_id": document_id, "accept_sharing_change": accept_sharing_change})
+
+
+@mcp.tool()
+@_tool
+def unlink_task_document(project_id: int, task_id: int, link_id: int) -> str:
+    """Remove a link between a task and an item. The item itself and its sharing stay as they are.
+
+    Args:
+        project_id: The project ID
+        task_id: The task ID
+        link_id: The link's `id` from list_task_documents (not the document_id)
+    """
+    return get_client().delete(f"/projects/{project_id}/tasks/{task_id}/documents/", params={"link_id": link_id})
 
 
 @mcp.tool()
