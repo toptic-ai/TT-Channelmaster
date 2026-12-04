@@ -498,12 +498,14 @@ def test_list_topic_posts_flat_view_sends_page(monkeypatch):
 
 def test_list_tools_offer_no_filters_the_server_ignores():
     """A search or thread filter toptic.ai doesn't read would return the
-    unfiltered list while the agent believes it is filtered."""
+    unfiltered list while the agent believes it is filtered. list_documents'
+    project_id is aihelper's ?project= (task 1), which must be deployed before
+    this MCP is."""
     import inspect
     import server  # type: ignore
     assert set(inspect.signature(server.list_topic_posts).parameters) == {'topic_id', 'view', 'page'}
     assert set(inspect.signature(server.list_topics).parameters) == {'page'}
-    assert set(inspect.signature(server.list_documents).parameters) == {'page'}
+    assert set(inspect.signature(server.list_documents).parameters) == {'page', 'project_id'}
 
 
 def test_list_project_releases_hits_nested_endpoint(monkeypatch):
