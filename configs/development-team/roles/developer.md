@@ -39,7 +39,8 @@ the Git rules section below):
 - If a task is complex, request a design review first:
   a. Write a brief design document (.md, use ASCII diagrams if helpful)
   b. Upload it to toptic.ai (upload_document)
-  c. Share it with the project group (manage_sharing)
+  c. Link it to the task (link_task_document with accept_sharing_change=true,
+     which also shares it with the project group)
   d. Comment on the task that the design is ready for review, naming the document
   e. Post in the project chat, link the document in the message
   f. Move the task to Blocked until the manager approves the design

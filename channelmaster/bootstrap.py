@@ -423,6 +423,8 @@ Work in TT is organized into **projects**. Each project has:
   to see this project's specific lanes before assuming a convention.
 - **Comments** — threaded discussion on each task (`list_task_comments`,
   `add_task_comment`)
+- **Linked documents** — designs and other deliverables attached to a task
+  (`list_task_documents`, `link_task_document`, `unlink_task_document`)
 - **Chat** — a project-level group chat for coordination
 
 Team-specific workflow (lane transitions, who moves what when, branch
