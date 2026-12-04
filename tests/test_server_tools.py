@@ -3,6 +3,7 @@
 Tests run against a mocked TopticClient so they don't need a live TT instance.
 """
 
+import json
 import os
 import sys
 from unittest.mock import MagicMock
@@ -1829,3 +1830,88 @@ def test_linking_someone_elses_unshared_document_is_a_readable_403(monkeypatch):
 
     assert result.startswith('Permission denied (403):')
     assert '"message": "No access to this item."' in result
+
+
+# get_document's content (TT task 34): the text of a text document, never raw bytes, capped
+
+
+def _document(mime_type, file_size=120):
+    return {'data': {'id': 812, 'title': 'Design: search overhaul', 'mime_type': mime_type, 'file_size': file_size}}
+
+
+def test_get_document_without_content_is_metadata_only(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/markdown')
+
+    result = json.loads(server.get_document(document_id=812))
+
+    fake_client.download.assert_not_called()
+    assert 'content' not in result['data']
+
+
+def test_get_document_returns_a_text_documents_body(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/markdown')
+    fake_client.download.return_value = '# Search overhaul\n\nÜberblick'.encode('utf-8')
+
+    result = json.loads(server.get_document(document_id=812, include_content=True))
+
+    fake_client.download.assert_called_once_with('/documents/812/download/')
+    assert (result['data']['content'], result['data']['content_truncated']) == ('# Search overhaul\n\nÜberblick',
+                                                                                 False)
+    assert result['data']['title'] == 'Design: search overhaul'
+
+
+def test_get_document_cuts_a_long_text_and_says_so(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('application/json')
+    fake_client.download.return_value = b'x' * (server.DOCUMENT_CONTENT_MAX_CHARS + 10)
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert len(data['content']) == server.DOCUMENT_CONTENT_MAX_CHARS
+    assert data['content_truncated'] is True
+    assert f'of {server.DOCUMENT_CONTENT_MAX_CHARS + 10} characters' in data['content_note']
+
+
+def test_get_document_never_returns_a_binary_documents_bytes(monkeypatch):
+    """A binary isn't even downloaded: the note gives its type and size and where to get it."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('image/png', file_size=48213)
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    fake_client.download.assert_not_called()
+    assert 'content' not in data
+    assert 'Binary (image/png, 48213 bytes)' in data['content_note']
+    assert 'sync_documents' in data['content_note']
+
+
+def test_get_document_treats_undecodable_text_as_binary(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    fake_client.download.return_value = b'\xff\xfe\x00binary'
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert 'content' not in data
+    assert data['content_note'].startswith('Binary (text/plain')
+
+
+def test_get_document_of_a_document_not_shared_with_you_is_a_readable_403(monkeypatch):
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.side_effect = TopticAPIError(403, {'code': 'forbidden', 'message': 'No access to this document.',
+                                                       'status': 403})
+
+    result = server.get_document(document_id=812, include_content=True)
+
+    fake_client.download.assert_not_called()
+    assert result.startswith('Permission denied (403):')
+    assert '"message": "No access to this document."' in result

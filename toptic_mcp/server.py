@@ -303,13 +303,55 @@ def list_documents(page: int = 1) -> str:
 
 @mcp.tool()
 @_tool
-def get_document(document_id: int) -> str:
-    """Get document metadata.
+def get_document(document_id: int, include_content: bool = False) -> str:
+    """Get document metadata, and with include_content=true also its text.
+
+    A text document (text/*, JSON, XML, YAML) adds `content`, cut at DOCUMENT_CONTENT_MAX_CHARS characters
+    with `content_truncated` true when it was cut. Any other document (PDF, image, ...) adds only a
+    `content_note` saying it is binary and its size; get the file itself with sync_documents.
 
     Args:
         document_id: The document ID
+        include_content: Also return the document's text
     """
-    return get_client().get(f"/documents/{document_id}/")
+    client = get_client()
+    document = client.get(f"/documents/{document_id}/")
+    if include_content:
+        metadata = document.get("data", document)
+        download = lambda: client.download(f"/documents/{document_id}/download/")
+        metadata.update(document_content_fields(metadata, download))
+    return document
+
+
+DOCUMENT_CONTENT_MAX_CHARS = 100_000
+_TEXT_APPLICATION_TYPES = {"application/json", "application/xml", "application/yaml", "application/x-yaml",
+                           "application/javascript", "application/toml", "application/x-sh"}
+
+
+def is_text_mime_type(mime_type: str) -> bool:
+    if mime_type.startswith("text/") or mime_type in _TEXT_APPLICATION_TYPES:
+        return True
+    return mime_type.endswith("+json") or mime_type.endswith("+xml")
+
+
+def document_content_fields(metadata: dict, download) -> dict:
+    """The fields get_document adds for a document's content: never raw bytes, and at most
+    DOCUMENT_CONTENT_MAX_CHARS characters. ``download`` fetches the body; a binary document isn't downloaded."""
+    mime_type = metadata.get("mime_type") or "application/octet-stream"
+    binary_note = {"content_note": f"Binary ({mime_type}, {metadata.get('file_size')} bytes): no text content. "
+                                   "Get the file with sync_documents(direction=\"pull\")."}
+    if not is_text_mime_type(mime_type):
+        return binary_note
+    try:
+        text = download().decode("utf-8")
+    except UnicodeDecodeError:
+        # Labelled as text, but isn't: the same answer as any binary
+        return binary_note
+    if len(text) > DOCUMENT_CONTENT_MAX_CHARS:
+        return {"content": text[:DOCUMENT_CONTENT_MAX_CHARS], "content_truncated": True,
+                "content_note": f"Cut at {DOCUMENT_CONTENT_MAX_CHARS} of {len(text)} characters. "
+                                "Get the whole file with sync_documents(direction=\"pull\")."}
+    return {"content": text, "content_truncated": False}
 
 
 @mcp.tool()
