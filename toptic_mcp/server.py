@@ -295,7 +295,7 @@ def detach_topic_document(topic_id: int, document_id: int) -> str:
 def list_documents(page: int = 1, project_id: int | None = None) -> str:
     """List your own documents and those shared with you, with pagination.
 
-    With project_id, only those the project can see: shared with it, inside a folder shared with it, or public.
+    With project_id, only those shared with the project, directly or through a shared folder (public isn't enough).
     A project you aren't a member of is not found (404).
 
     Args:
