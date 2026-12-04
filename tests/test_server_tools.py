@@ -1835,8 +1835,9 @@ def test_linking_someone_elses_unshared_document_is_a_readable_403(monkeypatch):
 # get_document's content (TT task 34): the text of a text document, never raw bytes, capped
 
 
-def _document(mime_type, file_size=120):
-    return {'data': {'id': 812, 'title': 'Design: search overhaul', 'mime_type': mime_type, 'file_size': file_size}}
+def _document(mime_type, document_type='text', file_size=120):
+    return {'data': {'id': 812, 'title': 'Design: search overhaul', 'mime_type': mime_type,
+                     'document_type': document_type, 'file_size': file_size}}
 
 
 def test_get_document_without_content_is_metadata_only(monkeypatch):
@@ -1881,7 +1882,7 @@ def test_get_document_never_returns_a_binary_documents_bytes(monkeypatch):
     """A binary isn't even downloaded: the note gives its type and size and where to get it."""
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
-    fake_client.get.return_value = _document('image/png', file_size=48213)
+    fake_client.get.return_value = _document('image/png', document_type='image', file_size=48213)
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1915,3 +1916,28 @@ def test_get_document_of_a_document_not_shared_with_you_is_a_readable_403(monkey
     fake_client.download.assert_not_called()
     assert result.startswith('Permission denied (403):')
     assert '"message": "No access to this document."' in result
+
+
+def test_get_document_returns_code_toptic_ai_calls_text(monkeypatch):
+    """aihelper stores a .py upload as application/x-python-code with document_type text: text is its call."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('application/x-python-code')
+    fake_client.download.return_value = b'print(1)\n'
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert data['content'] == 'print(1)\n'
+
+
+def test_get_document_treats_a_binary_under_a_text_name_as_binary(monkeypatch):
+    """A binary uploaded as .txt is stored as text, and its bytes can be valid UTF-8."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    fake_client.download.return_value = b'\x00\x01\x02PNG'
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert 'content' not in data
+    assert data['content_note'].startswith('Binary (text/plain')
