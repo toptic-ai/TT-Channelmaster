@@ -1941,3 +1941,31 @@ def test_get_document_treats_a_binary_under_a_text_name_as_binary(monkeypatch):
 
     assert 'content' not in data
     assert data['content_note'].startswith('Binary (text/plain')
+
+
+# list_documents by project (TT task 1): aihelper's ?project= filter
+
+
+def test_list_documents_sends_the_project_filter_only_when_given(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = {'data': []}
+
+    server.list_documents()
+    server.list_documents(page=2, project_id=2)
+
+    assert [c.kwargs['params'] for c in fake_client.get.call_args_list] == [{'page': 1}, {'page': 2, 'project': 2}]
+    assert {c.args for c in fake_client.get.call_args_list} == {('/documents/',)}
+
+
+def test_list_documents_of_a_project_you_are_not_in_is_a_readable_404(monkeypatch):
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.side_effect = TopticAPIError(404, {'code': 'not_found', 'message': 'Project not found.',
+                                                       'status': 404})
+
+    result = server.list_documents(project_id=99)
+
+    assert result.startswith('Not found (404):')
+    assert '"message": "Project not found."' in result

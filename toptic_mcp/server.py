@@ -292,13 +292,20 @@ def detach_topic_document(topic_id: int, document_id: int) -> str:
 
 @mcp.tool()
 @_tool
-def list_documents(page: int = 1) -> str:
+def list_documents(page: int = 1, project_id: int | None = None) -> str:
     """List your own documents and those shared with you, with pagination.
+
+    With project_id, only those the project can see: shared with it, inside a folder shared with it, or public.
+    A project you aren't a member of is not found (404).
 
     Args:
         page: Page number
+        project_id: Only documents of this project (optional)
     """
-    return get_client().get("/documents/", params={"page": page})
+    params = {"page": page}
+    if project_id is not None:
+        params["project"] = project_id
+    return get_client().get("/documents/", params=params)
 
 
 @mcp.tool()
