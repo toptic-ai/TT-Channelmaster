@@ -307,7 +307,8 @@ def get_document(document_id: int, include_content: bool = False) -> str:
     """Get document metadata, and with include_content=true also its text.
 
     A text document (toptic.ai's document_type "text": plain text, Markdown, code, JSON, ...) adds `content`, cut at DOCUMENT_CONTENT_MAX_CHARS characters
-    with `content_truncated` true when it was cut. Any other document (PDF, image, ...) adds only a
+    with `content_truncated` true when it was cut. A text file that is not UTF-8 is read as Windows-1252 and
+    says so in `content_encoding`. Any other document (PDF, image, ...) adds only a
     `content_note` saying it is binary and its size; get the file itself with sync_documents.
 
     Args:
@@ -335,18 +336,25 @@ def document_content_fields(metadata: dict, download) -> dict:
     # toptic.ai decides what is text (its document_type); a copy of its MIME list here would drift
     if metadata.get("document_type") != "text":
         return binary_note
+    body = download()
+    if b"\x00" in body:
+        # A binary uploaded under a text name can be valid UTF-8 or cp1252, but not text
+        return binary_note
+    encoding_fields = {}
     try:
-        text = download().decode("utf-8")
+        text = body.decode("utf-8")
     except UnicodeDecodeError:
-        return binary_note
-    if "\x00" in text:
-        # A binary uploaded under a text name: valid UTF-8, but not text
-        return binary_note
+        # Older German/Swiss text files are often Windows-1252; its undefined bytes still count as binary
+        try:
+            text = body.decode("cp1252")
+        except UnicodeDecodeError:
+            return binary_note
+        encoding_fields = {"content_encoding": "cp1252"}
     if len(text) > DOCUMENT_CONTENT_MAX_CHARS:
         return {"content": text[:DOCUMENT_CONTENT_MAX_CHARS], "content_truncated": True,
                 "content_note": f"Cut at {DOCUMENT_CONTENT_MAX_CHARS} of {len(text)} characters. "
-                                "Get the whole file with sync_documents(direction=\"pull\")."}
-    return {"content": text, "content_truncated": False}
+                                "Get the whole file with sync_documents(direction=\"pull\")."} | encoding_fields
+    return {"content": text, "content_truncated": False} | encoding_fields
 
 
 @mcp.tool()

@@ -1904,6 +1904,43 @@ def test_get_document_treats_undecodable_text_as_binary(monkeypatch):
     assert data['content_note'].startswith('Binary (text/plain')
 
 
+def test_get_document_reads_latin1_text_as_cp1252_and_says_so(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    fake_client.download.return_value = 'Grüsse aus Zürich – „fertig“'.encode('cp1252')
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert data['content'] == 'Grüsse aus Zürich – „fertig“'
+    assert data['content_encoding'] == 'cp1252'
+
+
+def test_get_document_utf8_has_no_encoding_field(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    fake_client.download.return_value = 'Grüsse'.encode('utf-8')
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert data['content'] == 'Grüsse'
+    assert 'content_encoding' not in data
+
+
+def test_get_document_treats_non_utf8_bytes_with_a_nul_or_undefined_cp1252_as_binary(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    for body in (b'\xfc\x00abc', b'abc\x81\x8d'):
+        fake_client.download.return_value = body
+
+        data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+        assert 'content' not in data
+        assert data['content_note'].startswith('Binary (text/plain')
+
+
 def test_get_document_of_a_document_not_shared_with_you_is_a_readable_403(monkeypatch):
     from client import TopticAPIError  # type: ignore
     import server  # type: ignore
