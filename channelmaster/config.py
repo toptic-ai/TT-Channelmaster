@@ -103,6 +103,21 @@ def parse_restart_at(restart_at: str):
     raise ValueError(f"Invalid restart_at format: {restart_at!r}")
 
 
+# Hosts a plain http:// or ws:// URL may name without a warning: the traffic doesn't leave the machine
+LOCAL_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
+
+
+def insecure_urls(tt: dict) -> list[str]:
+    """The TT URLs (url, ws_url) that would send the agents' tokens unencrypted: http:// or ws:// to another
+    machine (channelmaster audit, finding 10)."""
+    found = []
+    for key in ('url', 'ws_url'):
+        parsed = urlparse(tt.get(key) or '')
+        if parsed.scheme in ('http', 'ws') and parsed.hostname not in LOCAL_HOSTS:
+            found.append(tt[key])
+    return found
+
+
 def derive_ws_url(url: str) -> str:
     """Derive a WebSocket base URL from the REST API URL.
 

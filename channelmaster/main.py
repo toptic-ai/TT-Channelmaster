@@ -16,7 +16,7 @@ import httpx
 from channelmaster.auth import TokenManager
 from channelmaster.channel_bus import UnsafeDirectoryError, ensure_private_dir
 from channelmaster.bootstrap import DEFAULT_MCP_CHANNEL_SERVER_PATH, DEFAULT_MCP_SERVER_PATH, Bootstrap
-from channelmaster.config import ConfigError, load_config, parse_restart_at, repo_dir_name
+from channelmaster.config import ConfigError, insecure_urls, load_config, parse_restart_at, repo_dir_name
 from channelmaster.event_queue import EventQueue
 from channelmaster.event_router import Classification, EventRouter, Urgency
 from channelmaster.heartbeat import (
@@ -41,6 +41,37 @@ logging.basicConfig(level=os.environ.get('LOG_LEVEL', 'INFO').upper(),
                     format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
                     datefmt='%Y-%m-%d %H:%M:%S')
 logger = logging.getLogger('channelmaster')
+# The websockets library logs every frame at DEBUG, the auth frame with its token included: never below INFO, also
+# with LOG_LEVEL=DEBUG (channelmaster audit, finding 10)
+logging.getLogger('websockets').setLevel(max(logging.INFO, logging.getLogger().getEffectiveLevel()))
+
+# Reading an agent's identity at boot (GET /me/): retried while toptic.ai can't answer, waiting this long before each
+IDENTITY_RETRY_DELAYS_SECONDS = (2, 4, 8, 16)
+
+
+def resolve_identity(tt_url: str, token: str, sleep=time.sleep) -> dict | None:
+    """The agent's username and display name from GET /me/, or None if toptic.ai doesn't tell.
+
+    A network error or a server error is retried (IDENTITY_RETRY_DELAYS_SECONDS): falling back to the role name
+    made the agent answer its own messages and ignore post requests addressed to it (channelmaster audit,
+    finding 10). A refused token isn't retried.
+    """
+    for delay in (0,) + IDENTITY_RETRY_DELAYS_SECONDS:
+        if delay:
+            sleep(delay)
+        try:
+            resp = httpx.get(f"{tt_url}/me/", headers={"Authorization": f"Bearer {token}"}, timeout=10)
+        except httpx.HTTPError as e:
+            logger.warning(f"Identity not read ({e}), retrying")
+            continue
+        if resp.status_code == 200:
+            data = resp.json().get('data', {})
+            return {'username': data.get('username'), 'display_name': data.get('display_name', '')}
+        if resp.status_code < 500:
+            logger.warning(f"Identity not read: HTTP {resp.status_code}")
+            return None
+        logger.warning(f"Identity not read (HTTP {resp.status_code}), retrying")
+    return None
 
 POLL_INTERVAL = 10  # seconds
 
@@ -305,25 +336,23 @@ def main():
     token_manager = TokenManager(config['auth'])
 
     # Resolve TT identity for each role by calling GET /me/ with the token.
+    # Until then the role name stands in; the websocket's auth_ok corrects it (event_router)
     for name, cfg in roles.items():
         try:
-            token = token_manager.get_token(name)
-            resp = httpx.get(f"{tt['url']}/me/",
-                             headers={"Authorization": f"Bearer {token}"},
-                             timeout=10)
-            if resp.status_code == 200:
-                data = resp.json().get('data', {})
-                tt_username = data.get('username', name)
-                display_name = data.get('display_name', '')
-                cfg['tt_username'] = tt_username
-                cfg['tt_display_name'] = display_name
-                logger.info(f"[{name}] Resolved identity: {tt_username} ({display_name})")
-            else:
-                logger.warning(f"[{name}] Could not resolve identity (HTTP {resp.status_code})")
-                cfg.setdefault('tt_username', name)
+            identity = resolve_identity(tt['url'], token_manager.get_token(name))
         except Exception as e:
             logger.warning(f"[{name}] Could not resolve identity: {e}")
+            identity = None
+        if identity and identity['username']:
+            cfg['tt_username'] = identity['username']
+            cfg['tt_display_name'] = identity['display_name']
+            logger.info(f"[{name}] Resolved identity: {identity['username']} ({identity['display_name']})")
+        else:
+            logger.warning(f"[{name}] Could not resolve identity; using the role name until the websocket tells it")
             cfg.setdefault('tt_username', name)
+
+    for url in insecure_urls(tt):
+        logger.warning(f"{url} is not https: the agents' tokens travel to toptic.ai unencrypted")
 
     # Print configured roles overview (to stderr, matching entrypoint style)
     DIM = '\033[2m'
