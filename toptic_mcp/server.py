@@ -25,6 +25,7 @@ import json
 from http import HTTPStatus
 import mimetypes
 import os
+import re
 import sys
 import tempfile
 import time as _time
@@ -836,6 +837,15 @@ def list_friends() -> str:
     return get_client().get("/friends/")
 
 
+# toptic.ai's usernames are Django's: letters, digits and @ . + - _, at most 150. A name of dots only would be a
+# path step ("..") in the URL it goes into (audit finding 8).
+_USERNAME = re.compile(r'[\w.@+-]{1,150}')
+
+
+def _is_username(value) -> bool:
+    return isinstance(value, str) and bool(_USERNAME.fullmatch(value)) and set(value) != {'.'}
+
+
 @mcp.tool()
 @_tool
 def get_user_profile(username: str) -> str:
@@ -844,10 +854,14 @@ def get_user_profile(username: str) -> str:
     Args:
         username: The username to look up
     """
+    if not _is_username(username):
+        return f"Error: {username!r} is not a toptic.ai username"
     return get_client().get(f"/users/{username}/")
 
 
 # ── Sharing ──────────────────────────────────────────────────────────────────
+
+SHARABLE_RESOURCE_TYPES = ('topics', 'documents', 'instructions')
 
 
 @mcp.tool()
@@ -876,6 +890,10 @@ def manage_sharing(
     """
     # Not wrapped with @_tool: returns early-error strings without hitting
     # the API in the validation-failure paths, and dispatches on `action`.
+    #
+    # The type becomes a URL segment: only these three, so it can't reach another endpoint (audit finding 8)
+    if resource_type not in SHARABLE_RESOURCE_TYPES:
+        return f"Error: resource_type must be one of {', '.join(SHARABLE_RESOURCE_TYPES)}"
     #
     # The toptic.ai server takes a share target in two fields:
     #   target_type:  'user' | 'group'
@@ -1068,6 +1086,9 @@ def _file_md5(path):
         return hashlib.md5(f.read()).hexdigest()
 
 
+_RESERVED_FILE_NAMES = frozenset(('claude.md', 'claude.local.md', 'agents.md'))
+
+
 def _safe_path_segment(value) -> str:
     """Sanitize a remote-supplied string for use as a single path component.
 
@@ -1081,7 +1102,42 @@ def _safe_path_segment(value) -> str:
     # after the separator replace above.
     while '..' in s:
         s = s.replace('..', '_')
-    return s.strip() or '_'
+    s = s.strip() or '_'
+    # Never a dot-file or dot-folder (.claude, .git, .mcp.json) nor an instruction file Claude Code reads wherever
+    # it lies (audit finding 7)
+    if s.startswith('.') or s.casefold() in _RESERVED_FILE_NAMES:
+        s = '_' + s
+    return s
+
+
+def _write_document_file(doc_base, path, content: bytes) -> None:
+    """Write ``content`` to ``path``, a file inside the documents folder ``doc_base``, never through a symlink.
+
+    The folder is checked after it is created: a symlinked folder that leads out of ``doc_base`` is refused. The
+    content goes to a new temp file beside the target (mkstemp: O_EXCL and O_NOFOLLOW) and replaces the target in
+    one step, so a symlink standing at ``path`` is replaced itself, never written through (audit finding 7).
+    """
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    base = os.path.realpath(doc_base)
+    if os.path.commonpath([base, os.path.realpath(folder)]) != base:
+        raise OSError(f"{os.path.relpath(path, doc_base)} leads outside the documents folder")
+    fd, temp_path = tempfile.mkstemp(dir=folder, prefix='.sync-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(content)
+        os.replace(temp_path, path)
+    except BaseException:
+        os.unlink(temp_path)
+        raise
+
+
+def _read_document_file(path) -> bytes:
+    """A local document's content, never through a symlink: a link in the documents folder could push any file
+    the agent can read (audit finding 7)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as f:
+        return f.read()
 
 
 # TT group types whose path is the doc owner's name rather than the group's.
@@ -1540,6 +1596,9 @@ def sync_documents(direction: str = "status") -> str:
                 if filename.startswith('.') or _is_sidecar(filename):
                     continue
                 filepath = os.path.join(root, filename)
+                # A link could push a file from anywhere the agent can read
+                if os.path.islink(filepath):
+                    continue
                 if filepath in tracked_paths:
                     continue
                 to_upload.append({
@@ -1614,9 +1673,7 @@ def sync_documents(direction: str = "status") -> str:
                     holder_hashes = {stored_hashes.get(h) for h in stored_holders.get(old, ())}
                     if os.path.exists(old) and _file_md5(old) not in holder_hashes:
                         sidecar = _sidecar_path(item['paths'][0], 'local', item['remote_updated'])
-                        os.makedirs(os.path.dirname(sidecar), exist_ok=True)
-                        with open(old, 'rb') as src, open(sidecar, 'wb') as dst:
-                            dst.write(src.read())
+                        _write_document_file(doc_base, sidecar, _read_document_file(old))
                         report.append(
                             f"  re-placed: {item['title']} — local edit kept as "
                             f"{os.path.relpath(sidecar, doc_base)}"
@@ -1641,9 +1698,7 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 content = client.download(f'/documents/{item["id"]}/download/')
                 for path in item['paths']:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, 'wb') as f:
-                        f.write(content)
+                    _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
                     'title': item['title'],
                     'remote_updated': item['remote_updated'],
@@ -1661,9 +1716,7 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 content = client.download(f'/documents/{item["id"]}/download/')
                 for path in item['paths']:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, 'wb') as f:
-                        f.write(content)
+                    _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
                     'title': item['title'],
                     'remote_updated': item['remote_updated'],
@@ -1716,14 +1769,11 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 # Save current local (the agent's edit) as sidecar.
                 sidecar = _sidecar_path(item['paths'][0], 'local', item['remote_updated'])
-                with open(item['paths'][0], 'rb') as src, open(sidecar, 'wb') as dst:
-                    dst.write(src.read())
+                _write_document_file(doc_base, sidecar, _read_document_file(item['paths'][0]))
                 # Now overwrite with remote content.
                 content = client.download(f'/documents/{item["id"]}/download/')
                 for path in item['paths']:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, 'wb') as f:
-                        f.write(content)
+                    _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
                     'title': item['title'],
                     'remote_updated': item['remote_updated'],
@@ -1764,12 +1814,11 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 mime = mimetypes.guess_type(item['path'])[0] or 'application/octet-stream'
                 # Create the doc — multipart so binary/PDF/image work.
-                with open(item['path'], 'rb') as f:
-                    result = client.post(
-                        '/documents/',
-                        data={'title': item['title']},
-                        files={'file': (item['title'], f, mime)},
-                    )
+                result = client.post(
+                    '/documents/',
+                    data={'title': item['title']},
+                    files={'file': (item['title'], _read_document_file(item['path']), mime)},
+                )
                 item['id'] = str(result.get('data', {}).get('id', ''))
 
                 if item['id']:
