@@ -235,10 +235,12 @@ entrypoint applies them:
 names the chat; mentions come from toptic.ai's message payload instead of matching `@name` in
 the text. New MCP tools list, link and unlink a task's documents; `get_document` can return a
 text document's content (capped, Latin-1 included, never a binary's bytes);
-`send_topic_message` posts comments without a model; `list_documents` filters by project.
-These read fields and filters that ai_helper 0.21.0 adds, so on an older ai_helper the events
-carry less and the project filter returns the unfiltered list. Redeploy with
-`ttcm docker <config>` or `ttcm k8s <config>` so the image is rebuilt.
+`send_topic_message` posts comments without a model; `list_documents` filters by project;
+a new `search` tool searches tasks, comments, projects and topics through ai_helper's
+`/api/v1/search/`, within the token's scopes.
+These read fields, filters and the search endpoint that ai_helper 0.21.0 adds, so on an older
+ai_helper the events carry less, the project filter returns the unfiltered list and `search`
+fails. Redeploy with `ttcm docker <config>` or `ttcm k8s <config>` so the image is rebuilt.
 
 **To 0.2.1: pull and redeploy.** 0.2.0 installed the unpinned `mcp`, whose 2.x release no
 longer exports `FastMCP`, so agents ran without the toptic.ai tools; and its channels sessions
