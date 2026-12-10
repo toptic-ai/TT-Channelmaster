@@ -1122,6 +1122,25 @@ def _safe_path_segment(value) -> str:
     return s
 
 
+# What one sync downloads at most (channelmaster audit, finding 10): a document of any size, or thousands of them, could
+# fill the agent's disk in one call
+SYNC_MAX_FILE_BYTES = 50 * 1024 * 1024
+SYNC_MAX_DOWNLOADS = 200
+
+
+class DocumentTooLarge(Exception):
+    """A document bigger than SYNC_MAX_FILE_BYTES: it isn't synced."""
+
+
+def _download_document(client, doc_id) -> bytes:
+    """A document's content for the sync; no more than SYNC_MAX_FILE_BYTES + 1 bytes are ever transferred."""
+    content = client.download_start(f'/documents/{doc_id}/download/', SYNC_MAX_FILE_BYTES + 1)
+    if len(content) > SYNC_MAX_FILE_BYTES:
+        raise DocumentTooLarge(f"larger than {SYNC_MAX_FILE_BYTES // (1024 * 1024)} MB, not synced; "
+                               "open it in toptic.ai")
+    return content
+
+
 def _write_document_file(doc_base, path, content: bytes) -> None:
     """Write ``content`` to ``path``, a file inside the documents folder ``doc_base``, never through a symlink.
 
@@ -1708,7 +1727,7 @@ def sync_documents(direction: str = "status") -> str:
             if _writes_unsafe(item) or any(old in unsafe for old in item['old_paths']):
                 continue
             try:
-                content = client.download(f'/documents/{item["id"]}/download/')
+                content = _download_document(client, item["id"])
                 for path in item['paths']:
                     _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
@@ -1722,11 +1741,15 @@ def sync_documents(direction: str = "status") -> str:
             except Exception as e:
                 report.append(f"  Failed to re-place {item['title']}: {e}")
 
-        for item in to_download:
+        # One sync downloads at most SYNC_MAX_DOWNLOADS new documents; the rest come with the next one
+        if len(to_download) > SYNC_MAX_DOWNLOADS:
+            report.append(f"  {len(to_download) - SYNC_MAX_DOWNLOADS} more to pull: the next sync takes them "
+                          f"(at most {SYNC_MAX_DOWNLOADS} per sync)")
+        for item in to_download[:SYNC_MAX_DOWNLOADS]:
             if _writes_unsafe(item):
                 continue
             try:
-                content = client.download(f'/documents/{item["id"]}/download/')
+                content = _download_document(client, item["id"])
                 for path in item['paths']:
                     _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
@@ -1783,7 +1806,7 @@ def sync_documents(direction: str = "status") -> str:
                 sidecar = _sidecar_path(item['paths'][0], 'local', item['remote_updated'])
                 _write_document_file(doc_base, sidecar, _read_document_file(item['paths'][0]))
                 # Now overwrite with remote content.
-                content = client.download(f'/documents/{item["id"]}/download/')
+                content = _download_document(client, item["id"])
                 for path in item['paths']:
                     _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
