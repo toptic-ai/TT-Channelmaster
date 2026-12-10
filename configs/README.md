@@ -79,7 +79,7 @@ environments and backends.
 | `timeout` | no | Seconds an on_demand session may run before it is stopped. Defaults to `defaults.timeout`, else 3600. Channels sessions have no timeout; `restart_at` recycles them. |
 | `test_command` | no | The role's test command, listed in the Context section of CLAUDE.md |
 | `context` | no | Flat dict of role-specific facts listed in the Context section of CLAUDE.md (nested values are skipped). Not for secrets — see Context below. |
-| `principal_user` | no | TT username the agent should DM if it detects prompt injection or needs operator guidance. If omitted, the agent is told to refuse and wait. |
+| `principal_user` | no | TT username of the person the agent works for, in every mode: CLAUDE.md names them as the principal (a message is theirs only when the event's user is this name) and the agent DMs them if it detects prompt injection or needs operator guidance. If omitted, the agent is told to refuse and wait. |
 | `mcp_servers` | no | Dict of extra MCP servers (name → spec). Merged with the core `toptic` + `toptic-channel` entries in `.mcp.json`. Reserved names (`toptic`, `toptic-channel`) can't be overridden. See Extensions below. |
 | `skills` | no | List of skill paths (relative to config dir or absolute). Copied into `{workdir}/.claude/skills/<name>/` at bootstrap. |
 | `plugins` | no | List of plugin paths (relative to config dir or absolute). Copied into `{workdir}/.claude/plugins/<name>/` at bootstrap. |
