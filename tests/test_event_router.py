@@ -461,6 +461,45 @@ def test_streaming_events_stay_out_of_the_info_log(monkeypatch, caplog):
     queue.push.assert_not_called()
 
 
+def test_an_event_that_cannot_be_classified_is_dropped_and_the_next_one_still_arrives(monkeypatch, caplog):
+    """One unreadable event must not end the connection: the reconnect would lose it and what came after (C3)."""
+    import json
+    import logging
+    from unittest.mock import MagicMock
+
+    from channelmaster import event_router
+
+    queue = MagicMock()
+    token_manager = MagicMock()
+    token_manager.get_token.return_value = 'test-token'
+    router = event_router.EventRouter(
+        ws_url='ws://localhost', roles={'manager': {'tt_username': 'tt-manager'}},
+        token_manager=token_manager, event_queues={'manager': queue},
+    )
+    real_classify = event_router.classify_event
+
+    def classify(agent, event_data):
+        if 'boom' in json.dumps(event_data):
+            raise TypeError('unexpected shape')
+        return real_classify(agent, event_data)
+
+    monkeypatch.setattr(event_router, 'classify_event', classify)
+    first, second = _msg('boom', author='tt-developer'), _msg('@tt-manager after', author='tt-developer')
+    first['data']['content']['group'] = 40
+    first['data']['content']['pk'], second['data']['content']['pk'] = 1, 2
+    monkeypatch.setattr(event_router.ws_client, 'connect', lambda *a, **kw: _FakeWebSocket(router, [first, second]))
+
+    with caplog.at_level(logging.ERROR, logger=event_router.logger.name):
+        router._connect_and_listen('manager')
+
+    assert [c.message_id for c in (call.args[0] for call in queue.push.call_args_list)] == ['2']
+    logged = [r.getMessage() for r in caplog.records if 'could not be classified' in r.getMessage()]
+    assert len(logged) == 1
+    # The event's shape and chat, not the user's text (chats are private)
+    assert 'boom' not in logged[0]
+    assert "data.type='message'" in logged[0] and 'chat=40' in logged[0]
+
+
 # EventRouter reconnect — a catch-up for the connection gap
 
 
