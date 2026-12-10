@@ -2008,3 +2008,40 @@ def test_list_documents_of_a_project_you_are_not_in_is_a_readable_404(monkeypatc
 
     assert result.startswith('Not found (404):')
     assert '"message": "Project not found."' in result
+
+
+def test_search_passes_the_query_and_types_through_and_returns_the_api_answer_unchanged(monkeypatch):
+    import json
+    import server  # type: ignore
+    answer = {'data': {'query': 'zq', 'results': {'task': {'count': 1, 'items': [{'id': 5, 'title': 'T'}]}}}}
+    fake_client = MagicMock()
+    fake_client.get.return_value = answer
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+
+    result = server.search(query='zq', types=['task', 'project'], limit=5)
+
+    fake_client.get.assert_called_once_with('/search/', params={'q': 'zq', 'limit': 5, 'type': 'task,project'})
+    assert json.loads(result) == answer
+
+
+def test_search_without_types_asks_for_all_of_them(monkeypatch):
+    import server  # type: ignore
+    fake_client = MagicMock()
+    fake_client.get.return_value = {'data': {'query': 'zq', 'results': {}}}
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+
+    server.search(query='zq')
+
+    fake_client.get.assert_called_once_with('/search/', params={'q': 'zq', 'limit': 20})
+
+
+def test_search_with_a_token_that_has_no_search_scope_is_a_readable_403(monkeypatch):
+    from client import TopticAPIError
+    import server  # type: ignore
+    fake_client = MagicMock()
+    fake_client.get.side_effect = TopticAPIError(403, 'Token has none of the scopes needed for search.')
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+
+    result = server.search(query='zq')
+
+    assert result.startswith('Permission denied (403)')

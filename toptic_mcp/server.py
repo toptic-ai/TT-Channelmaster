@@ -116,6 +116,27 @@ def check_notifications() -> str:
 
 @mcp.tool()
 @_tool
+def search(query: str, types: list[str] | None = None, limit: int = 20) -> str:
+    """Search tasks, task comments, projects and topics you can open.
+
+    Results come grouped by type under `data.results`: for each type a `count` (all matches) and
+    `items` (id, title, one line of `context`, `date`, site-relative `url`, project_id, project_name).
+    Types your token has no read scope for are left out of `results`; a token with none of the scopes
+    gets a permission error.
+
+    Args:
+        query: Text to find; a phrase or any single word of it matches
+        types: Only these types: task, comment, project, topic (default: all)
+        limit: Items per type, at most 100
+    """
+    params = {"q": query, "limit": limit}
+    if types:
+        params["type"] = ",".join(types)
+    return get_client().get("/search/", params=params)
+
+
+@mcp.tool()
+@_tool
 def list_notifications(type: str | None = None, is_read: bool | None = None, page: int = 1) -> str:
     """List notifications with optional filtering.
 
