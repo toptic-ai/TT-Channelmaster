@@ -23,6 +23,7 @@ import os
 import select
 import socket
 import stat
+import struct
 import threading
 
 from collections import OrderedDict
@@ -283,6 +284,37 @@ class _AgentBusSession:
             pass
 
 
+class UnsafeDirectoryError(RuntimeError):
+    """The bus directory could be another local user's."""
+
+
+def ensure_private_dir(path: str) -> None:
+    """Make ``path`` a directory only this user can use: created 0700 if missing; an existing one must be a real
+    directory (not a symlink) owned by this uid, and is tightened to 0700.
+
+    Raises UnsafeDirectoryError otherwise: a local user who pre-created /tmp/channelmaster-<uid> (or linked it
+    elsewhere) could plant the bus socket and feed forged events, or read the token env files kept there (audit
+    finding 9).
+    """
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise UnsafeDirectoryError(f"{path} is not a directory of its own (a symlink or a file); remove it")
+    if st.st_uid != os.getuid():
+        raise UnsafeDirectoryError(f"{path} belongs to uid {st.st_uid}, not to this user ({os.getuid()}); remove it")
+    if stat.S_IMODE(st.st_mode) != 0o700:
+        os.chmod(path, 0o700)
+
+
+def peer_uid(sock: socket.socket) -> int | None:
+    """The uid of the process at the other end of a Unix socket, where the platform tells (Linux), else None."""
+    if not hasattr(socket, 'SO_PEERCRED'):
+        return None
+    creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+    _pid, uid, _gid = struct.unpack('3i', creds)
+    return uid
+
+
 class ChannelBusServer:
     """Manages per-agent Unix sockets and accept loops.
 
@@ -320,11 +352,7 @@ class ChannelBusServer:
         self._stopping = threading.Event()
 
     def start(self) -> None:
-        os.makedirs(self.socket_dir, mode=0o700, exist_ok=True)
-        try:
-            os.chmod(self.socket_dir, 0o700)
-        except OSError:
-            pass
+        ensure_private_dir(self.socket_dir)
 
         self._stopping.clear()
 
@@ -376,6 +404,12 @@ class ChannelBusServer:
             except OSError:
                 return
 
+            peer = peer_uid(client_sock)
+            if peer is not None and peer != os.getuid():
+                # Only this user's own sessions may read the events (audit finding 9)
+                logger.warning("[%s] bus client of uid %s refused", name, peer)
+                client_sock.close()
+                continue
             logger.info("[%s] bus client connected", name)
             session = _AgentBusSession(agent_name=name,
                                        client_sock=client_sock,

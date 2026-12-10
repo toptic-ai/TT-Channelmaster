@@ -14,6 +14,7 @@ from croniter import croniter
 import httpx
 
 from channelmaster.auth import TokenManager
+from channelmaster.channel_bus import UnsafeDirectoryError, ensure_private_dir
 from channelmaster.bootstrap import DEFAULT_MCP_CHANNEL_SERVER_PATH, DEFAULT_MCP_SERVER_PATH, Bootstrap
 from channelmaster.config import ConfigError, load_config, parse_restart_at, repo_dir_name
 from channelmaster.event_queue import EventQueue
@@ -293,6 +294,12 @@ def main():
     else:
         socket_dir = f'/tmp/channelmaster-{os.getuid()}'
     logger.info(f"Bus socket dir: {socket_dir}")
+    # Before anything goes there (the token env files, the sockets): it must be this user's alone
+    try:
+        ensure_private_dir(socket_dir)
+    except UnsafeDirectoryError as e:
+        logger.error(f"Refusing to start: {e}")
+        sys.exit(1)
 
     # Initialize components
     token_manager = TokenManager(config['auth'])
