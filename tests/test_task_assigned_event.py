@@ -51,7 +51,8 @@ def test_the_session_gets_hints_for_the_task_and_the_notification_to_mark_read()
     event = _serialize_event(1, classify_event('tt-developer@jakob', ASSIGNED))
 
     params = build_notification(event).params
-    assert params['content'].startswith('tt-manager@jakob assigned you task 86')
+    assert params['content'].endswith("[Message]\n" + event['body'])
+    assert event['body'].startswith('tt-manager@jakob assigned you task 86')
     assert f'list_task_comments(project_id={PROJECT_ID}, task_id={TASK_ID})' in params['content']
     assert f'task_id={NOTIFICATION_PK}' not in params['content']
     # The bus acks it with this id, and NotificationMarker marks the notification read

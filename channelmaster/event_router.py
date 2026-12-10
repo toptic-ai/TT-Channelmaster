@@ -77,16 +77,27 @@ class Classification:
     origin: str = ''
 
 
+def one_line(value) -> str:
+    """``value`` as one line without double quotes: it goes into channelmaster's own sentence, where a newline or a
+    quote from a title or comment could end the quoted part and fake a line of channelmaster's (C1)."""
+    return ' '.join(str(value).split()).replace('"', "'")
+
+
 def describe_task_event(action: str, author: str, task_id: str, content: dict) -> str:
     """The line an agent reads for a task event, e.g.
     'tt-manager@jakob assigned you task 86 "Fire channel event" (P1, In Progress).' or
-    'tt-reviewer@jakob commented on task 86 "Fire channel event" (P1, Review): "Looks good"'"""
-    title = content.get('title') or ''
+    'tt-reviewer@jakob commented on task 86 "Fire channel event" (P1, Review): "Looks good"'
+
+    Everything from the task (title, lane, priority, author, comment) is user-supplied and goes in as one_line."""
+    author = one_line(author or '')
+    action = one_line(action or '')
+    task_id = one_line(task_id or '')
+    title = one_line(content.get('title') or '')
     lane = content.get('lane') or {}
     lane_name = ''
     if isinstance(lane, dict):
-        lane_name = lane.get('name') or ''
-    details = ', '.join(part for part in (content.get('priority') or '', lane_name) if part)
+        lane_name = one_line(lane.get('name') or '')
+    details = ', '.join(part for part in (one_line(content.get('priority') or ''), lane_name) if part)
     if action == 'assigned':
         text = f"{author or 'Someone'} assigned you task {task_id}"
     elif action == 'commented':
@@ -102,7 +113,7 @@ def describe_task_event(action: str, author: str, task_id: str, content: dict) -
     comment = content.get('comment') or {}
     excerpt = ''
     if isinstance(comment, dict):
-        excerpt = comment.get('excerpt') or ''
+        excerpt = one_line(comment.get('excerpt') or '')
     if excerpt:
         return f'{text}: "{excerpt}"'
     return text + '.'
@@ -121,6 +132,33 @@ def is_mention(agent_name: str, content: dict, text: str) -> bool:
     if isinstance(mentions, list):
         return agent_name.casefold() in {str(username).casefold() for username in mentions}
     return f'@{agent_name}' in text
+
+
+def describe_shape(event_data) -> str:
+    """An event's type, chat id and keys, for a log line, without any user text, e.g.
+    "type='event', data.type='message', chat=40, content keys=['group', 'pk', 'text']"."""
+    if not isinstance(event_data, dict):
+        return f'not an object ({type(event_data).__name__})'
+    parts = [f"type={event_data.get('type')!r}"]
+    data = event_data.get('data')
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except (json.JSONDecodeError, TypeError):
+            return parts[0] + ', data unparseable'
+    if isinstance(data, dict):
+        parts.append(f"data.type={data.get('type')!r}")
+        content = data.get('content')
+        if isinstance(content, dict):
+            chat = content.get('group') or content.get('chat_id') or content.get('group_id')
+            if isinstance(chat, int) or (isinstance(chat, str) and chat.isdigit()):
+                parts.append(f'chat={chat}')
+            parts.append(f'content keys={sorted(map(str, content))}')
+        else:
+            parts.append(f'content {type(content).__name__}')
+    else:
+        parts.append(f'data {type(data).__name__}')
+    return ', '.join(parts)
 
 
 def classify_event(agent_name: str, event_data: dict) -> Classification:
@@ -152,8 +190,13 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
         )
 
     content_type = data.get('type', '')
+    # A payload of the wrong shape is read as empty, not raised on (C3)
     content = data.get('content', {}) or {}
+    if not isinstance(content, dict):
+        content = {}
     author_info = content.get('author_information', {}) or {}
+    if not isinstance(author_info, dict):
+        author_info = {}
     author = author_info.get('username', '') or ''
     author_type = author_info.get('type', '') or ''
 
@@ -733,7 +776,13 @@ class EventRouter:
             logger.debug(f"WS [{agent_name}]: raw event ({len(raw_str)} bytes): {raw_str[:300]}")
 
             tt_username = self.roles[agent_name].get('tt_username', agent_name)
-            classification = classify_event(tt_username, event_data)
+            # One event that can't be read must not end the connection, which would reconnect and lose it (C3)
+            try:
+                classification = classify_event(tt_username, event_data)
+            except Exception:
+                # Its shape, not its text: the text is a user's message, which stays out of the ERROR log
+                logger.exception(f"WS [{agent_name}]: event could not be classified, dropped: {describe_shape(event_data)}")
+                continue
 
             # Before the INFO line: a streaming reply sends a message for
             # every chunk and a heartbeat snapshot every few seconds, which
