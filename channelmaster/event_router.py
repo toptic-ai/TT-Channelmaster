@@ -65,6 +65,7 @@ class Classification:
     message_id: str = ''   # message or post ID for targeting
     project_id: str = ''   # for task events — the project the task belongs to
     task_id: str = ''      # for task events — the task pk
+    task_action: str = ''  # for task events — 'assigned', 'commented', 'moved', ...
     post_id: str = ''      # for topic post events — the post pk (alias of message_id)
     topic_id: str = ''     # for topic events — the parent topic pk
     notification_id: str = ''   # PK of the TT notification for auto-read on delivery
@@ -349,13 +350,19 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
         )
 
     if content_type == 'task':
-        action = content.get('action', '')
+        action = str(content.get('action') or '')
+        # The on_demand prompt shows only the summary: it names the task (review C6)
+        title = str(content.get('title') or '')
+        summary = f"Task {task_id} {action or 'event'} from {author}".strip()
+        if title:
+            summary += f': "{title[:100]}"'
         return Classification(
             urgency=Urgency.HIGH,
             event_type='task',
             author=author,
             author_type=author_type,
-            summary=f"Task {action or 'event'} from {author}".strip(),
+            summary=summary,
+            task_action=action,
             body=describe_task_event(action, author, task_id, content),
             chat_id=chat_id,
             chat_kind=chat_kind,
@@ -605,6 +612,17 @@ class EventRouter:
         first_seen = cache.get(key)
         if first_seen is not None and (now - first_seen) <= DEDUP_WINDOW_SECONDS:
             return True
+
+        # Assigning a task with a comment sends two events; the agent wakes once, for the assignment, and reads the
+        # task's comments as it handles it (review C5). An assignment itself is never dropped this way.
+        handoff_key = ('task-assigned', classification.task_id, classification.author)
+        if classification.event_type == 'task' and classification.task_id:
+            if classification.task_action == 'assigned':
+                cache[handoff_key] = now
+            else:
+                assigned_at = cache.get(handoff_key)
+                if assigned_at is not None and (now - assigned_at) <= DEDUP_WINDOW_SECONDS:
+                    return True
 
         cache[key] = now
         cache.move_to_end(key)

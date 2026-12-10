@@ -18,6 +18,7 @@ Configure in Claude Code as an MCP server with stdio transport:
 """
 
 import base64
+import codecs
 import copy as _copy
 import functools
 import hashlib
@@ -347,30 +348,37 @@ def get_document(document_id: int, include_content: bool = False) -> str:
     document = client.get(f"/documents/{document_id}/")
     if include_content:
         metadata = document.get("data", document)
-        download = lambda: client.download(f"/documents/{document_id}/download/")
+        download = lambda max_bytes: client.download_start(f"/documents/{document_id}/download/", max_bytes)
         metadata.update(document_content_fields(metadata, download))
     return document
 
 
 DOCUMENT_CONTENT_MAX_CHARS = 100_000
+# What get_document downloads at most: enough for DOCUMENT_CONTENT_MAX_CHARS characters of UTF-8 (up to 4 bytes
+# each), so a large file isn't transferred whole only to be cut (review C4)
+DOCUMENT_CONTENT_MAX_BYTES = 4 * DOCUMENT_CONTENT_MAX_CHARS
 
 
 def document_content_fields(metadata: dict, download) -> dict:
     """The fields get_document adds for a document's content: never raw bytes, and at most
-    DOCUMENT_CONTENT_MAX_CHARS characters. ``download`` fetches the body; a binary document isn't downloaded."""
+    DOCUMENT_CONTENT_MAX_CHARS characters. ``download(max_bytes)`` fetches the body's start, one byte more than
+    DOCUMENT_CONTENT_MAX_BYTES to tell a cut file; a binary document isn't downloaded."""
     mime_type = metadata.get("mime_type") or "application/octet-stream"
     binary_note = {"content_note": f"Binary ({mime_type}, {metadata.get('file_size')} bytes): no text content. "
                                    "Get the file with sync_documents(direction=\"pull\")."}
     # toptic.ai decides what is text (its document_type); a copy of its MIME list here would drift
     if metadata.get("document_type") != "text":
         return binary_note
-    body = download()
+    body = download(DOCUMENT_CONTENT_MAX_BYTES + 1)
+    cut_bytes = len(body) > DOCUMENT_CONTENT_MAX_BYTES
+    body = body[:DOCUMENT_CONTENT_MAX_BYTES]
     if b"\x00" in body:
         # A binary uploaded under a text name can be valid UTF-8 or cp1252, but not text
         return binary_note
     encoding_fields = {}
     try:
-        text = body.decode("utf-8")
+        # A cut file may end inside a character: the incremental decoder leaves that tail out instead of failing
+        text = codecs.getincrementaldecoder("utf-8")().decode(body, final=not cut_bytes)
     except UnicodeDecodeError:
         # Older German/Swiss text files are often Windows-1252; its undefined bytes still count as binary
         try:
@@ -378,9 +386,13 @@ def document_content_fields(metadata: dict, download) -> dict:
         except UnicodeDecodeError:
             return binary_note
         encoding_fields = {"content_encoding": "cp1252"}
-    if len(text) > DOCUMENT_CONTENT_MAX_CHARS:
+    if cut_bytes:
+        whole = f"a {metadata.get('file_size')}-byte file"
+    else:
+        whole = f"{len(text)} characters"
+    if cut_bytes or len(text) > DOCUMENT_CONTENT_MAX_CHARS:
         return {"content": text[:DOCUMENT_CONTENT_MAX_CHARS], "content_truncated": True,
-                "content_note": f"Cut at {DOCUMENT_CONTENT_MAX_CHARS} of {len(text)} characters. "
+                "content_note": f"Cut at {min(len(text), DOCUMENT_CONTENT_MAX_CHARS)} characters of {whole}. "
                                 "Get the whole file with sync_documents(direction=\"pull\")."} | encoding_fields
     return {"content": text, "content_truncated": False} | encoding_fields
 

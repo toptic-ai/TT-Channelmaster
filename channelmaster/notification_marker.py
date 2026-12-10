@@ -109,8 +109,14 @@ class NotificationMarker:
         self._pool.shutdown(wait=False, cancel_futures=True)
 
 
+# A task event is a handoff: delivered isn't handled. Marked read on delivery, one that reached a busy or restarting
+# session looked done, and the next check-in skipped it (review C2). The agent marks it read once it has handled it.
+_MARKED_BY_THE_AGENT = frozenset(('task',))
+
+
 def make_on_ack(marker: Optional[NotificationMarker]):
-    """Build a bus on_ack callback that marks the event's notification read.
+    """Build a bus on_ack callback that marks the event's notification read on delivery, except for the event types
+    the agent marks read itself once handled (task events).
 
     Returns None if marker is None, so ChannelBusServer can be constructed
     without one (in tests or when notifications aren't available).
@@ -120,7 +126,7 @@ def make_on_ack(marker: Optional[NotificationMarker]):
 
     def _on_ack(agent_name: str, event: dict) -> None:
         notif_id = event.get("notification_id")
-        if notif_id:
+        if notif_id and event.get("event_type") not in _MARKED_BY_THE_AGENT:
             marker.mark_read(agent_name, str(notif_id))
 
     return _on_ack

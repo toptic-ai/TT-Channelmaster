@@ -29,6 +29,18 @@ class TopticAPIError(Exception):
         super().__init__(f"HTTP {status_code}: {detail}")
 
 
+def _raise_for_download(resp) -> None:
+    """Raise TopticAPIError for a download's non-2xx response, with the server's detail."""
+    if resp.status_code < 400:
+        return
+    try:
+        body = resp.json()
+        detail = body.get('detail', body.get('error', json.dumps(body)))
+    except (json.JSONDecodeError, ValueError):
+        detail = resp.text[:ERROR_DETAIL_TRUNCATE]
+    raise TopticAPIError(resp.status_code, detail)
+
+
 class TopticClient:
     """Synchronous REST client for toptic.ai API v1."""
 
@@ -92,14 +104,22 @@ class TopticClient:
         crash the standard get() path.
         """
         resp = self._client.get(path, params=params)
-        if resp.status_code >= 400:
-            try:
-                body = resp.json()
-                detail = body.get('detail', body.get('error', json.dumps(body)))
-            except (json.JSONDecodeError, ValueError):
-                detail = resp.text[:ERROR_DETAIL_TRUNCATE]
-            raise TopticAPIError(resp.status_code, detail)
+        _raise_for_download(resp)
         return resp.content
+
+    def download_start(self, path: str, max_bytes: int) -> bytes:
+        """The first ``max_bytes`` of a resource, at most: the rest is never transferred, so a large file costs no
+        more than its start. Raises TopticAPIError on non-2xx, as download() does."""
+        with self._client.stream("GET", path) as resp:
+            if resp.status_code >= 400:
+                resp.read()
+                _raise_for_download(resp)
+            body = bytearray()
+            for chunk in resp.iter_bytes():
+                body += chunk[:max_bytes - len(body)]
+                if len(body) >= max_bytes:
+                    break
+            return bytes(body)
 
     def close(self):
         self._client.close()
