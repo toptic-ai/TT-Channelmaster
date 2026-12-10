@@ -416,9 +416,10 @@ def main():
     }
     if channels_roles:
         channels_queues = {name: event_queues[name] for name in channels_roles}
-        # Fire-and-forget notification read-marker: on every ack from channel.py,
-        # mark the event's TT notification read. Only events that carry a
-        # notification_id have one; toptic.ai doesn't send such events yet.
+        # Fire-and-forget notification read-marker: on an ack from channel.py,
+        # mark the event's TT notification read, if it carries a
+        # notification_id. Task events carry one but are left unread: the agent
+        # marks them read once handled (make_on_ack).
         notification_marker = NotificationMarker(tt_url=tt['url'], token_manager=token_manager)
         shutdown_hooks.append(notification_marker.stop)
         channel_bus = ChannelBusServer(

@@ -378,6 +378,9 @@ you receive here. Once you have handled chat or topic-post events, mark
 those read by type, `mark_notifications_read(notification_type="message")`
 and `mark_notifications_read(notification_type="topic_post")`, so your
 notification counters only show what didn't reach you as an event.
+A task event (assigned, commented, moved) stays unread until you have
+handled it: then mark it read with the id its hint names, so a handoff you
+couldn't finish still shows up at your next check-in.
 """
 
     # Written in every mode (audit findings 4 and 6): an on_demand session reads the same user text, in its prompt

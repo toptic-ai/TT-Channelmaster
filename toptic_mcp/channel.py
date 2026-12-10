@@ -69,7 +69,10 @@ BUS_READ_CHUNK = 64 * 1024
 # characters (C0, DEL, C1 incl. NEL) and the Unicode line and paragraph
 # separators go too: some renderers start a new line at them, which would let
 # a group name or username fake text that seems to come from channelmaster.
-_META_SANITIZE = re.compile(r'[<>\[\];"\x00-\x1f\x7f-\x9f\u2028\u2029]')
+# Bidi controls and zero-width characters go as well: they can't break out, but
+# they can make a name read as another one (review C7).
+_META_SANITIZE = re.compile(r'[<>\[\];"\x00-\x1f\x7f-\x9f\u2028\u2029'
+                            r'\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]')
 
 # Regex meta keys must match. Hyphens are silently dropped by Claude Code,
 # so enforcing identifier-shaped keys catches bugs at construction time
@@ -185,6 +188,10 @@ def build_hint(event: dict[str, Any]) -> str:
             lines.append(f"Task comments:   list_task_comments(project_id={project_id}, task_id={task_id})")
             lines.append(f"Add comment:     add_task_comment(project_id={project_id}, task_id={task_id}, text=...)")
             lines.append(f"Move task:       update_project_task(project_id={project_id}, task_id={task_id}, lane=<lane_id>)")
+        # Left unread on delivery: a handoff counts as seen only once handled
+        notification_id = _safe_id(event.get("notification_id"))
+        if notification_id:
+            lines.append(f"Once handled:    mark_notifications_read(ids=[{notification_id}])")
 
     elif event_type == "reaction":
         if chat_id:

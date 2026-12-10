@@ -1849,7 +1849,7 @@ def test_get_document_without_content_is_metadata_only(monkeypatch):
 
     result = json.loads(server.get_document(document_id=812))
 
-    fake_client.download.assert_not_called()
+    fake_client.download_start.assert_not_called()
     assert 'content' not in result['data']
 
 
@@ -1857,11 +1857,11 @@ def test_get_document_returns_a_text_documents_body(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('text/markdown')
-    fake_client.download.return_value = '# Search overhaul\n\nÜberblick'.encode('utf-8')
+    fake_client.download_start.return_value = '# Search overhaul\n\nÜberblick'.encode('utf-8')
 
     result = json.loads(server.get_document(document_id=812, include_content=True))
 
-    fake_client.download.assert_called_once_with('/documents/812/download/')
+    fake_client.download_start.assert_called_once_with('/documents/812/download/', server.DOCUMENT_CONTENT_MAX_BYTES + 1)
     assert (result['data']['content'], result['data']['content_truncated']) == ('# Search overhaul\n\nÜberblick',
                                                                                  False)
     assert result['data']['title'] == 'Design: search overhaul'
@@ -1871,7 +1871,7 @@ def test_get_document_cuts_a_long_text_and_says_so(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('application/json')
-    fake_client.download.return_value = b'x' * (server.DOCUMENT_CONTENT_MAX_CHARS + 10)
+    fake_client.download_start.return_value = b'x' * (server.DOCUMENT_CONTENT_MAX_CHARS + 10)
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1888,7 +1888,7 @@ def test_get_document_never_returns_a_binary_documents_bytes(monkeypatch):
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
-    fake_client.download.assert_not_called()
+    fake_client.download_start.assert_not_called()
     assert 'content' not in data
     assert 'Binary (image/png, 48213 bytes)' in data['content_note']
     assert 'sync_documents' in data['content_note']
@@ -1898,7 +1898,7 @@ def test_get_document_treats_undecodable_text_as_binary(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('text/plain')
-    fake_client.download.return_value = b'\xff\xfe\x00binary'
+    fake_client.download_start.return_value = b'\xff\xfe\x00binary'
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1910,7 +1910,7 @@ def test_get_document_reads_latin1_text_as_cp1252_and_says_so(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('text/plain')
-    fake_client.download.return_value = 'Grüsse aus Zürich – „fertig“'.encode('cp1252')
+    fake_client.download_start.return_value = 'Grüsse aus Zürich – „fertig“'.encode('cp1252')
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1922,7 +1922,7 @@ def test_get_document_utf8_has_no_encoding_field(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('text/plain')
-    fake_client.download.return_value = 'Grüsse'.encode('utf-8')
+    fake_client.download_start.return_value = 'Grüsse'.encode('utf-8')
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1935,7 +1935,7 @@ def test_get_document_treats_non_utf8_bytes_with_a_nul_or_undefined_cp1252_as_bi
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('text/plain')
     for body in (b'\xfc\x00abc', b'abc\x81\x8d'):
-        fake_client.download.return_value = body
+        fake_client.download_start.return_value = body
 
         data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1952,7 +1952,7 @@ def test_get_document_of_a_document_not_shared_with_you_is_a_readable_403(monkey
 
     result = server.get_document(document_id=812, include_content=True)
 
-    fake_client.download.assert_not_called()
+    fake_client.download_start.assert_not_called()
     assert result.startswith('Permission denied (403):')
     assert '"message": "No access to this document."' in result
 
@@ -1962,7 +1962,7 @@ def test_get_document_returns_code_toptic_ai_calls_text(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('application/x-python-code')
-    fake_client.download.return_value = b'print(1)\n'
+    fake_client.download_start.return_value = b'print(1)\n'
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -1974,7 +1974,7 @@ def test_get_document_treats_a_binary_under_a_text_name_as_binary(monkeypatch):
     import server  # type: ignore
     fake_client = _fake_client(monkeypatch)
     fake_client.get.return_value = _document('text/plain')
-    fake_client.download.return_value = b'\x00\x01\x02PNG'
+    fake_client.download_start.return_value = b'\x00\x01\x02PNG'
 
     data = json.loads(server.get_document(document_id=812, include_content=True))['data']
 
@@ -2045,6 +2045,28 @@ def test_search_with_a_token_that_has_no_search_scope_is_a_readable_403(monkeypa
     result = server.search(query='zq')
 
     assert result.startswith('Permission denied (403)')
+
+
+def test_get_document_downloads_only_the_start_of_a_large_text_and_cuts_inside_no_character(monkeypatch):
+    """Review C4: a large file is never transferred whole; a cut in the middle of a UTF-8 character isn't taken
+    for a non-UTF-8 file."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    size = 5 * server.DOCUMENT_CONTENT_MAX_BYTES
+    fake_client.get.return_value = _document('text/markdown', file_size=size)
+    # Three-byte characters, cut after the first byte of one
+    fake_client.download_start.return_value = ('€' * server.DOCUMENT_CONTENT_MAX_BYTES).encode('utf-8')[
+        :server.DOCUMENT_CONTENT_MAX_BYTES + 1]
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    fake_client.download_start.assert_called_once_with('/documents/812/download/',
+                                                       server.DOCUMENT_CONTENT_MAX_BYTES + 1)
+    fake_client.download.assert_not_called()
+    assert 'content_encoding' not in data
+    assert data['content'] == '€' * server.DOCUMENT_CONTENT_MAX_CHARS
+    assert data['content_truncated'] is True
+    assert f'of a {size}-byte file' in data['content_note']
 
 
 # ── Audit findings 7 and 8: a document can't become an agent's instructions or write through a link, and tools
