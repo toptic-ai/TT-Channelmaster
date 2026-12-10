@@ -134,6 +134,33 @@ def is_mention(agent_name: str, content: dict, text: str) -> bool:
     return f'@{agent_name}' in text
 
 
+def describe_shape(event_data) -> str:
+    """An event's type, chat id and keys, for a log line, without any user text, e.g.
+    "type='event', data.type='message', chat=40, content keys=['group', 'pk', 'text']"."""
+    if not isinstance(event_data, dict):
+        return f'not an object ({type(event_data).__name__})'
+    parts = [f"type={event_data.get('type')!r}"]
+    data = event_data.get('data')
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except (json.JSONDecodeError, TypeError):
+            return parts[0] + ', data unparseable'
+    if isinstance(data, dict):
+        parts.append(f"data.type={data.get('type')!r}")
+        content = data.get('content')
+        if isinstance(content, dict):
+            chat = content.get('group') or content.get('chat_id') or content.get('group_id')
+            if isinstance(chat, int) or (isinstance(chat, str) and chat.isdigit()):
+                parts.append(f'chat={chat}')
+            parts.append(f'content keys={sorted(map(str, content))}')
+        else:
+            parts.append(f'content {type(content).__name__}')
+    else:
+        parts.append(f'data {type(data).__name__}')
+    return ', '.join(parts)
+
+
 def classify_event(agent_name: str, event_data: dict) -> Classification:
     """Classify a raw WebSocket event into a structured Classification.
 
@@ -753,7 +780,8 @@ class EventRouter:
             try:
                 classification = classify_event(tt_username, event_data)
             except Exception:
-                logger.exception(f"WS [{agent_name}]: event could not be classified, dropped: {raw_str[:300]}")
+                # Its shape, not its text: the text is a user's message, which stays out of the ERROR log
+                logger.exception(f"WS [{agent_name}]: event could not be classified, dropped: {describe_shape(event_data)}")
                 continue
 
             # Before the INFO line: a streaming reply sends a message for

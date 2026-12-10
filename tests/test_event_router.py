@@ -485,6 +485,7 @@ def test_an_event_that_cannot_be_classified_is_dropped_and_the_next_one_still_ar
 
     monkeypatch.setattr(event_router, 'classify_event', classify)
     first, second = _msg('boom', author='tt-developer'), _msg('@tt-manager after', author='tt-developer')
+    first['data']['content']['group'] = 40
     first['data']['content']['pk'], second['data']['content']['pk'] = 1, 2
     monkeypatch.setattr(event_router.ws_client, 'connect', lambda *a, **kw: _FakeWebSocket(router, [first, second]))
 
@@ -492,7 +493,11 @@ def test_an_event_that_cannot_be_classified_is_dropped_and_the_next_one_still_ar
         router._connect_and_listen('manager')
 
     assert [c.message_id for c in (call.args[0] for call in queue.push.call_args_list)] == ['2']
-    assert any('could not be classified' in r.getMessage() for r in caplog.records)
+    logged = [r.getMessage() for r in caplog.records if 'could not be classified' in r.getMessage()]
+    assert len(logged) == 1
+    # The event's shape and chat, not the user's text (chats are private)
+    assert 'boom' not in logged[0]
+    assert "data.type='message'" in logged[0] and 'chat=40' in logged[0]
 
 
 # EventRouter reconnect — a catch-up for the connection gap

@@ -114,12 +114,17 @@ def sanitize_meta_value(value: str | None) -> str | None:
     return _META_SANITIZE.sub("_", value)
 
 
-_CHANNEL_TAG = re.compile(r"<(/?)(channel)", re.IGNORECASE)
+# "<" or a lookalike (fullwidth, small form, an HTML entity), then "/" or not, with spaces or invisible characters
+# (zero-width, word joiner, BOM) allowed in between: what a reader could still take for the tag
+_TAG_OPEN = r"(?:<|\uFF1C|\uFE64|&lt;)"
+_TAG_FILLER = r"[\s\u200B-\u200F\u2060\uFEFF]*"
+_CHANNEL_TAG = re.compile(f"{_TAG_OPEN}{_TAG_FILLER}(/?){_TAG_FILLER}(channel)", re.IGNORECASE)
 
 
 def neutralize_channel_tags(text: str) -> str:
-    """``text`` with every ``<channel`` and ``</channel`` turned into ``‹channel``: user text (a message, a document
-    title) must not close the <channel> tag it sits in and fake a new one, e.g. a forged heartbeat (audit finding 5)."""
+    """``text`` with every ``<channel`` and ``</channel``, and their lookalikes, turned into ``‹channel``: user text
+    (a message, a document title) must not close the <channel> tag it sits in and fake a new one, e.g. a forged
+    heartbeat (audit finding 5)."""
     return _CHANNEL_TAG.sub(lambda match: f"\u2039{match.group(1)}{match.group(2)}", text)
 
 
@@ -257,9 +262,9 @@ def build_notification(event: dict[str, Any]) -> JSONRPCNotification:
     event_type = event.get("event_type", "unknown")
     text = neutralize_channel_tags(str(event.get("body") or f"({event_type})"))
 
-    # Channelmaster's own blocks come first and the event's text last, under its own header: a message that writes
-    # "[Hints — ...]" or "[Documents attached]" then reads as part of the message, after the real ones, and can't
-    # pass for channelmaster's (audit finding 5). An event without blocks is its text alone.
+    # Channelmaster's own blocks come first and the event's text last, always under its own header, so every event
+    # has the same shape: a message that writes "[Hints — ...]" or "[Documents attached]" then reads as part of the
+    # message, after the real ones, and can't pass for channelmaster's (audit finding 5).
     blocks = []
     docs_block = build_documents_block(event)
     if docs_block:
@@ -267,10 +272,7 @@ def build_notification(event: dict[str, Any]) -> JSONRPCNotification:
     hint = build_hint(event)
     if hint:
         blocks.append(f"[Hints — tools you might want]\n{hint}")
-    if blocks:
-        body = "\n\n".join(blocks + [f"[Message]\n{text}"])
-    else:
-        body = text
+    body = "\n\n".join(blocks + [f"[Message]\n{text}"])
 
     meta = {
         "event_type": event_type,
