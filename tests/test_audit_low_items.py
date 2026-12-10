@@ -47,6 +47,10 @@ def test_a_refused_token_is_not_retried_and_a_server_that_stays_down_gives_up(mo
     ({'url': 'http://toptic.example/api/v1', 'ws_url': 'ws://toptic.example'},
      ['http://toptic.example/api/v1', 'ws://toptic.example']),
     ({'url': 'http://localhost:8000/api/v1', 'ws_url': 'ws://127.0.0.1:8000'}, []),
+    # Inside the cluster or on the Docker host: no warning on every k3s boot
+    ({'url': 'http://ai-helper.toptic.svc.cluster.local:8000/api/v1', 'ws_url': 'ws://ai-helper.toptic.svc:8000'}, []),
+    ({'url': 'http://host.docker.internal:8000/api/v1', 'ws_url': 'ws://host.docker.internal:8000'}, []),
+    ({'url': 'http://svc.example.com/api/v1', 'ws_url': 'wss://svc.example.com'}, ['http://svc.example.com/api/v1']),
 ])
 def test_unencrypted_tt_urls_to_another_machine_are_named(tt, warned):
     assert insecure_urls(tt) == warned
