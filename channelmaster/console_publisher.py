@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -40,6 +41,38 @@ DEFAULT_IDLE_THRESHOLD_SEC = 3 * 60  # 3 minutes — ~3 missed keepalives
 # Reaches the cap after 4-5 failed tries; keeps us polite to TT during
 # long outages without adding per-attempt jitter complexity.
 RECONNECT_MAX_DELAY = 15
+
+# What a frame must not show its viewers (channelmaster audit, finding 10): an agent that prints `env` or a credentials
+# file streams it to everyone watching the Agent Console. Secrets in these shapes, and the known values below, become
+# REDACTED before a frame leaves channelmaster.
+REDACTED = '[redacted]'
+SECRET_PATTERNS = (
+    re.compile(r'tt_live_[A-Za-z0-9]{16,}'),                       # toptic.ai API tokens
+    re.compile(r'sk-ant-[A-Za-z0-9_\-]{20,}'),                      # Anthropic keys and Claude login tokens
+    re.compile(r'sk-[A-Za-z0-9_\-]{20,}'),                          # OpenAI-style keys
+    re.compile(r'hvs\.[A-Za-z0-9_\-]{20,}'),                         # OpenBao / Vault tokens
+    re.compile(r'(?i)(?<=bearer )[A-Za-z0-9._\-]{16,}'),            # Authorization headers
+    re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)', re.DOTALL),
+)
+# Environment variables whose values are secrets, by name; shorter values are left alone (too many false hits)
+SECRET_ENV_NAME = re.compile(r'TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY', re.IGNORECASE)
+MIN_KNOWN_SECRET_LENGTH = 12
+
+
+def known_secrets(role_token: str, environ) -> list[str]:
+    """The role's own token and every secret-named environment value long enough to be one, longest first."""
+    values = {role_token} | {value for name, value in environ.items() if SECRET_ENV_NAME.search(name)}
+    return sorted((v for v in values if v and len(v) >= MIN_KNOWN_SECRET_LENGTH), key=len, reverse=True)
+
+
+def redact_secrets(text: str, known: list[str]) -> str:
+    """``text`` with every known secret value and every SECRET_PATTERNS match replaced by REDACTED."""
+    for value in known:
+        text = text.replace(value, REDACTED)
+    for pattern in SECRET_PATTERNS:
+        text = pattern.sub(REDACTED, text)
+    return text
+
 
 VIEWER_SIGNAL_TYPES = frozenset({'viewer_keepalive', 'viewer_resume'})
 VIEWER_DISCONNECT_TYPE = 'viewer_disconnect'
@@ -236,6 +269,8 @@ class ConsolePublisher:
 
         if not state['paused']:
             frame = self._capture_pane(agent_name)
+            if frame is not None:
+                frame = redact_secrets(frame, state['secrets'])
             if frame is not None and frame != state['last_frame']:
                 ws.send(json.dumps({'type': 'frame', 'data': frame}))
                 state['last_frame'] = frame
@@ -283,6 +318,7 @@ class ConsolePublisher:
                         'paused': False,
                         'last_activity': time.monotonic(),
                         'last_frame': None,
+                        'secrets': known_secrets(token, os.environ),
                     }
                     while not self._stopping.is_set():
                         self._tick(ws, agent_name, state, time.monotonic())
