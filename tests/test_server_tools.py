@@ -3,6 +3,7 @@
 Tests run against a mocked TopticClient so they don't need a live TT instance.
 """
 
+import json
 import os
 import sys
 from unittest.mock import MagicMock
@@ -458,10 +459,10 @@ def test_create_topic_sends_only_the_title(monkeypatch):
 
 def test_removed_tools_are_not_registered():
     """These tools called routes toptic.ai does not have: no edit or delete
-    for messages and posts, no edit for task comments, no plain comment
-    posts. Deleting a task comment does exist on toptic.ai (DELETE on the
-    task's comments with a comment_id); the tool is deliberately not
-    offered."""
+    for messages and posts, no edit for task comments. Comment posts go
+    through send_topic_message(is_comment=True), not a separate tool.
+    Deleting a task comment does exist on toptic.ai (DELETE on the task's
+    comments with a comment_id); the tool is deliberately not offered."""
     import server  # type: ignore
     for name in ('edit_message', 'delete_message', 'edit_post', 'delete_post',
                  'edit_task_comment', 'delete_task_comment', 'create_topic_post'):
@@ -497,12 +498,14 @@ def test_list_topic_posts_flat_view_sends_page(monkeypatch):
 
 def test_list_tools_offer_no_filters_the_server_ignores():
     """A search or thread filter toptic.ai doesn't read would return the
-    unfiltered list while the agent believes it is filtered."""
+    unfiltered list while the agent believes it is filtered. list_documents'
+    project_id is aihelper's ?project= (task 1), which must be deployed before
+    this MCP is."""
     import inspect
     import server  # type: ignore
     assert set(inspect.signature(server.list_topic_posts).parameters) == {'topic_id', 'view', 'page'}
     assert set(inspect.signature(server.list_topics).parameters) == {'page'}
-    assert set(inspect.signature(server.list_documents).parameters) == {'page'}
+    assert set(inspect.signature(server.list_documents).parameters) == {'page', 'project_id'}
 
 
 def test_list_project_releases_hits_nested_endpoint(monkeypatch):
@@ -1713,3 +1716,258 @@ def test_list_assigned_posts_reads_the_responder_queue(monkeypatch):
     server.list_assigned_posts()
 
     fake_client.get.assert_called_once_with('/posts/assigned/')
+
+
+# ── send_topic_message: comments (TT task 123) ───────────────────────────────
+
+
+def _stub_topic_post(monkeypatch):
+    import server  # type: ignore
+    fake_client = MagicMock()
+    fake_client.post.return_value = {'data': {'pk': 8623, 'type': 'comment'}}
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+    return server, fake_client
+
+
+def test_send_topic_message_posts_a_threaded_comment_without_a_model(monkeypatch):
+    """The field names are the ones aihelper's topic-comment-only accepts: message, parent_post, is_comment."""
+    server, fake_client = _stub_topic_post(monkeypatch)
+
+    server.send_topic_message(1248, "Explainer part 1", parent_post=8622, is_comment=True)
+
+    fake_client.post.assert_called_once_with(
+        "/topics/1248/posts/", data={"message": "Explainer part 1", "parent_post": 8622, "is_comment": True})
+
+
+def test_send_topic_message_posts_a_top_level_comment(monkeypatch):
+    server, fake_client = _stub_topic_post(monkeypatch)
+
+    server.send_topic_message(1248, "Agenda for Friday", is_comment=True)
+
+    assert fake_client.post.call_args.kwargs["data"] == {"message": "Agenda for Friday", "is_comment": True}
+
+
+def test_send_topic_message_to_a_model_sends_no_comment_flag(monkeypatch):
+    server, fake_client = _stub_topic_post(monkeypatch)
+
+    server.send_topic_message(1248, "Summarise this", model="claude-sonnet-5-5", parent_post=8622)
+
+    assert fake_client.post.call_args.kwargs["data"] == {
+        "message": "Summarise this", "model": "claude-sonnet-5-5", "parent_post": 8622}
+
+
+# Task document links (TT task 173): mirror GET/POST/DELETE /projects/<pk>/tasks/<task_pk>/documents/
+
+
+def _fake_client(monkeypatch):
+    import server  # type: ignore
+    fake_client = MagicMock()
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+    return fake_client
+
+
+def test_list_task_documents_reads_the_tasks_links(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = {'data': [{'id': 9, 'document_id': 812, 'title': 'Design: search overhaul'}]}
+
+    result = server.list_task_documents(project_id=2, task_id=164)
+
+    fake_client.get.assert_called_once_with('/projects/2/tasks/164/documents/')
+    assert '"document_id": 812' in result
+
+
+def test_link_task_document_sends_the_document_and_the_sharing_confirmation(monkeypatch):
+    """The server defaults accept_sharing_change to false; the wrapper always says which it is."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.post.return_value = {'data': {'id': 9, 'document_id': 812}}
+
+    server.link_task_document(project_id=2, task_id=164, document_id=812)
+    server.link_task_document(project_id=2, task_id=164, document_id=812, accept_sharing_change=True)
+
+    assert [(c.args, c.kwargs) for c in fake_client.post.call_args_list] == [
+        (('/projects/2/tasks/164/documents/',), {'data': {'document_id': 812, 'accept_sharing_change': False}}),
+        (('/projects/2/tasks/164/documents/',), {'data': {'document_id': 812, 'accept_sharing_change': True}})]
+
+
+def test_unlink_task_document_deletes_the_link_by_its_id(monkeypatch):
+    """The API takes the link's id as a query param, not the document's id."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.delete.return_value = {'status': 'ok'}
+
+    server.unlink_task_document(project_id=2, task_id=164, link_id=9)
+
+    fake_client.delete.assert_called_once_with('/projects/2/tasks/164/documents/', params={'link_id': 9})
+
+
+def test_linking_a_document_the_project_cannot_see_says_how_to_resend(monkeypatch):
+    """The owner's link of an unshared document fails with 409 sharing_mismatch; the agent must read the code,
+    the message and that it can resend with accept_sharing_change, not a Python dict repr."""
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.post.side_effect = TopticAPIError(409, {
+        'code': 'sharing_mismatch',
+        'message': 'Linking "Design: search overhaul" shares it with everyone in project "TT-Development".',
+        'status': 409,
+        'details': {'resend_with': {'accept_sharing_change': True}}})
+
+    result = server.link_task_document(project_id=2, task_id=164, document_id=812)
+
+    assert result.startswith('HTTP 409:')
+    assert '"code": "sharing_mismatch"' in result
+    assert '"accept_sharing_change": true' in result
+
+
+def test_linking_someone_elses_unshared_document_is_a_readable_403(monkeypatch):
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.post.side_effect = TopticAPIError(403, {'code': 'forbidden', 'message': 'No access to this item.',
+                                                        'status': 403})
+
+    result = server.link_task_document(project_id=2, task_id=164, document_id=812)
+
+    assert result.startswith('Permission denied (403):')
+    assert '"message": "No access to this item."' in result
+
+
+# get_document's content (TT task 34): the text of a text document, never raw bytes, capped
+
+
+def _document(mime_type, document_type='text', file_size=120):
+    return {'data': {'id': 812, 'title': 'Design: search overhaul', 'mime_type': mime_type,
+                     'document_type': document_type, 'file_size': file_size}}
+
+
+def test_get_document_without_content_is_metadata_only(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/markdown')
+
+    result = json.loads(server.get_document(document_id=812))
+
+    fake_client.download.assert_not_called()
+    assert 'content' not in result['data']
+
+
+def test_get_document_returns_a_text_documents_body(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/markdown')
+    fake_client.download.return_value = '# Search overhaul\n\nÜberblick'.encode('utf-8')
+
+    result = json.loads(server.get_document(document_id=812, include_content=True))
+
+    fake_client.download.assert_called_once_with('/documents/812/download/')
+    assert (result['data']['content'], result['data']['content_truncated']) == ('# Search overhaul\n\nÜberblick',
+                                                                                 False)
+    assert result['data']['title'] == 'Design: search overhaul'
+
+
+def test_get_document_cuts_a_long_text_and_says_so(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('application/json')
+    fake_client.download.return_value = b'x' * (server.DOCUMENT_CONTENT_MAX_CHARS + 10)
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert len(data['content']) == server.DOCUMENT_CONTENT_MAX_CHARS
+    assert data['content_truncated'] is True
+    assert f'of {server.DOCUMENT_CONTENT_MAX_CHARS + 10} characters' in data['content_note']
+
+
+def test_get_document_never_returns_a_binary_documents_bytes(monkeypatch):
+    """A binary isn't even downloaded: the note gives its type and size and where to get it."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('image/png', document_type='image', file_size=48213)
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    fake_client.download.assert_not_called()
+    assert 'content' not in data
+    assert 'Binary (image/png, 48213 bytes)' in data['content_note']
+    assert 'sync_documents' in data['content_note']
+
+
+def test_get_document_treats_undecodable_text_as_binary(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    fake_client.download.return_value = b'\xff\xfe\x00binary'
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert 'content' not in data
+    assert data['content_note'].startswith('Binary (text/plain')
+
+
+def test_get_document_of_a_document_not_shared_with_you_is_a_readable_403(monkeypatch):
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.side_effect = TopticAPIError(403, {'code': 'forbidden', 'message': 'No access to this document.',
+                                                       'status': 403})
+
+    result = server.get_document(document_id=812, include_content=True)
+
+    fake_client.download.assert_not_called()
+    assert result.startswith('Permission denied (403):')
+    assert '"message": "No access to this document."' in result
+
+
+def test_get_document_returns_code_toptic_ai_calls_text(monkeypatch):
+    """aihelper stores a .py upload as application/x-python-code with document_type text: text is its call."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('application/x-python-code')
+    fake_client.download.return_value = b'print(1)\n'
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert data['content'] == 'print(1)\n'
+
+
+def test_get_document_treats_a_binary_under_a_text_name_as_binary(monkeypatch):
+    """A binary uploaded as .txt is stored as text, and its bytes can be valid UTF-8."""
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = _document('text/plain')
+    fake_client.download.return_value = b'\x00\x01\x02PNG'
+
+    data = json.loads(server.get_document(document_id=812, include_content=True))['data']
+
+    assert 'content' not in data
+    assert data['content_note'].startswith('Binary (text/plain')
+
+
+# list_documents by project (TT task 1): aihelper's ?project= filter
+
+
+def test_list_documents_sends_the_project_filter_only_when_given(monkeypatch):
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.return_value = {'data': []}
+
+    server.list_documents()
+    server.list_documents(page=2, project_id=2)
+
+    assert [c.kwargs['params'] for c in fake_client.get.call_args_list] == [{'page': 1}, {'page': 2, 'project': 2}]
+    assert {c.args for c in fake_client.get.call_args_list} == {('/documents/',)}
+
+
+def test_list_documents_of_a_project_you_are_not_in_is_a_readable_404(monkeypatch):
+    from client import TopticAPIError  # type: ignore
+    import server  # type: ignore
+    fake_client = _fake_client(monkeypatch)
+    fake_client.get.side_effect = TopticAPIError(404, {'code': 'not_found', 'message': 'Project not found.',
+                                                       'status': 404})
+
+    result = server.list_documents(project_id=99)
+
+    assert result.startswith('Not found (404):')
+    assert '"message": "Project not found."' in result

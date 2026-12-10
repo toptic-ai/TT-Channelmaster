@@ -61,6 +61,7 @@ class Classification:
     body: str = ''         # actual message/event text
     chat_id: str = ''      # group or topic ID for reply routing
     chat_kind: str = ''    # 'dm' | 'group' | 'topic' | 'task' | 'notification' | 'system' | ''
+    chat_name: str = ''    # display name of the chat or topic, as the payload sends it; never a routing key
     message_id: str = ''   # message or post ID for targeting
     project_id: str = ''   # for task events — the project the task belongs to
     task_id: str = ''      # for task events — the task pk
@@ -74,6 +75,52 @@ class Classification:
     # render an explicit signal in the <channel> tag — distinct from chat-driven
     # events which omit origin entirely.
     origin: str = ''
+
+
+def describe_task_event(action: str, author: str, task_id: str, content: dict) -> str:
+    """The line an agent reads for a task event, e.g.
+    'tt-manager@jakob assigned you task 86 "Fire channel event" (P1, In Progress).' or
+    'tt-reviewer@jakob commented on task 86 "Fire channel event" (P1, Review): "Looks good"'"""
+    title = content.get('title') or ''
+    lane = content.get('lane') or {}
+    lane_name = ''
+    if isinstance(lane, dict):
+        lane_name = lane.get('name') or ''
+    details = ', '.join(part for part in (content.get('priority') or '', lane_name) if part)
+    if action == 'assigned':
+        text = f"{author or 'Someone'} assigned you task {task_id}"
+    elif action == 'commented':
+        text = f"{author or 'Someone'} commented on task {task_id}"
+    else:
+        text = f"Task {task_id} {action or 'changed'}"
+        if author:
+            text += f" by {author}"
+    if title:
+        text += f' "{title}"'
+    if details:
+        text += f" ({details})"
+    comment = content.get('comment') or {}
+    excerpt = ''
+    if isinstance(comment, dict):
+        excerpt = comment.get('excerpt') or ''
+    if excerpt:
+        return f'{text}: "{excerpt}"'
+    return text + '.'
+
+
+def is_mention(agent_name: str, content: dict, text: str) -> bool:
+    """Whether a message mentions the agent: toptic.ai decides it and sends the mentioned chat members' usernames
+    as ``mentions`` with each message (a name standing on its own, case-insensitive), so every agent and the
+    inbox agree.
+
+    TODO: remove the fallback when the first toptic.ai (aihelper) release with ``mentions`` in message events is
+    deployed (TT task 156). Until then an older server sends no ``mentions``, and today's rule applies: the text
+    contains ``@<agent_name>``, which also matches a longer name or an e-mail address.
+    """
+    mentions = content.get('mentions')
+    if isinstance(mentions, list):
+        return agent_name.casefold() in {str(username).casefold() for username in mentions}
+    return f'@{agent_name}' in text
 
 
 def classify_event(agent_name: str, event_data: dict) -> Classification:
@@ -119,6 +166,8 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
     topic_id = str(content.get('topic') or content.get('topic_id') or '')
     project_id = str(content.get('project') or content.get('project_id') or '')
     task_id = str(content.get('task') or content.get('task_id') or '')
+    # Chat events name their group (group_name), topic posts their topic (topic_title)
+    chat_name = str(content.get('group_name') or content.get('topic_title') or '')
 
     # Derive chat_kind. Message/reaction events carry the authoritative
     # group_type from TT (the toptic.ai server's message payload — 'friendship',
@@ -147,7 +196,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
 
     if content_type == 'message':
         text = content.get('text') or content.get('message') or ''
-        mention = f'@{agent_name}' in text
+        mention = is_mention(agent_name, content, text)
         # Attached docs (from the toptic.ai server's message payload). Empty/missing
         # is normal; non-list values get coerced to [] so downstream code
         # never has to defend against a malformed payload.
@@ -160,6 +209,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             author=author,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             notification_id=notification_id,
             topic_id=topic_id,
@@ -208,6 +258,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             body=emoji,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             notification_id=notification_id,
             topic_id=topic_id,
@@ -250,6 +301,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
                     body=post_text,
                     chat_id=chat_id,
                     chat_kind=chat_kind,
+                    chat_name=chat_name,
                     message_id=message_id,
                     post_id=post_id,
                     topic_id=topic_id,
@@ -270,6 +322,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
                 body=post_text,
                 chat_id=chat_id,
                 chat_kind=chat_kind,
+                chat_name=chat_name,
                 message_id=message_id,
                 post_id=post_id,
                 topic_id=topic_id,
@@ -286,6 +339,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             body=post_text,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             post_id=post_id,
             topic_id=topic_id,
@@ -296,19 +350,19 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
 
     if content_type == 'task':
         action = content.get('action', '')
-        task_title = content.get('title') or ''
         return Classification(
             urgency=Urgency.HIGH,
             event_type='task',
             author=author,
             author_type=author_type,
             summary=f"Task {action or 'event'} from {author}".strip(),
-            body=task_title,
+            body=describe_task_event(action, author, task_id, content),
             chat_id=chat_id,
             chat_kind=chat_kind,
             message_id=message_id,
             project_id=project_id,
-            task_id=task_id or message_id,
+            # No fallback to message_id: on a task event that is the notification's pk, not a task
+            task_id=task_id,
             notification_id=notification_id,
             ts=ts,
             raw=event_data,
@@ -372,6 +426,7 @@ _WAKE_ON_RULES = {
     'reaction_received': ('reaction', _p_any),
     'post_request': ('post_request', _p_any),
     'task_assigned': ('task', _p_task_action('assigned')),
+    'task_commented': ('task', _p_task_action('commented')),
     'task_created': ('task', _p_task_action('created')),
     'task_completed': ('task', _p_task_action('completed')),
     'task_any': ('task', _p_any),

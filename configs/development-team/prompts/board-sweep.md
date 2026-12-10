@@ -1,9 +1,10 @@
 Hourly board sweep. It stands in for this hour's 15-minute check-in, so do
 both parts.
 
-Part 1, notifications. toptic.ai doesn't send task changes to your session
-as events yet; chat messages and topic posts do arrive live, so their
-notifications are not work here.
+Part 1, notifications. Events wake you; this sweep catches anything missed.
+Chat messages, topic posts, tasks assigned to you and comments on them arrive
+live, but other task changes don't come as events yet; chat and topic notifications are not
+work here.
 
    1. Call `check_notifications()` and look at three counts: `task`,
       `topic_and_post` and `message`. If all three are 0, skip to the board.

@@ -65,8 +65,11 @@ MCP_PUSH_TIMEOUT = 30.0
 BUS_READ_CHUNK = 64 * 1024
 
 # Regex of chars stripped from user-controlled meta values. These would
-# otherwise break out of the <channel> tag rendering in Claude Code.
-_META_SANITIZE = re.compile(r'[<>\[\]\r\n;"]')
+# otherwise break out of the <channel> tag rendering in Claude Code. Control
+# characters (C0, DEL, C1 incl. NEL) and the Unicode line and paragraph
+# separators go too: some renderers start a new line at them, which would let
+# a group name or username fake text that seems to come from channelmaster.
+_META_SANITIZE = re.compile(r'[<>\[\];"\x00-\x1f\x7f-\x9f\u2028\u2029]')
 
 # Regex meta keys must match. Hyphens are silently dropped by Claude Code,
 # so enforcing identifier-shaped keys catches bugs at construction time
@@ -102,7 +105,8 @@ def _safe_id(value) -> str | None:
 def sanitize_meta_value(value: str | None) -> str | None:
     """Strip characters that would break the <channel> tag attribute rendering.
 
-    `<>[]\\r\\n;"` are replaced with underscores. None passes through unchanged
+    `<>[]";`, control characters and Unicode line separators are replaced
+    with underscores. None passes through unchanged
     so callers can pass optional fields directly without branching.
     """
     if value is None:
@@ -269,6 +273,11 @@ def build_notification(event: dict[str, Any]) -> JSONRPCNotification:
     chat_kind = event.get("chat_kind")
     if chat_kind is not None:
         meta["chat_kind"] = str(chat_kind)
+
+    # Group names and topic titles are user-supplied: they must not break out of the attribute
+    chat_name = event.get("chat_name")
+    if chat_name:
+        meta["chat_name"] = sanitize_meta_value(str(chat_name))
 
     # `origin` flags self-driven events (heartbeats) so the agent's rendered
     # <channel> tag carries an explicit signal — distinct from chat-driven
@@ -444,7 +453,9 @@ async def bus_reader(
 INSTRUCTIONS = """\
 Events from the toptic.ai chatroom arrive as structured <channel> tags
 with source="tt-channelmaster". Each event has attributes: event_type,
-chat_id, chat_kind, user, user_id, message_id, urgency, ts.
+chat_id, chat_kind, user, user_id, message_id, urgency, ts. Chat and
+topic-post events also carry chat_name, the chat's or topic's name:
+it is for reading only, always reply by chat_id.
 
 The sender reads toptic.ai, not this Claude Code transcript. Anything
 you want them to see must go through the companion `toptic` MCP

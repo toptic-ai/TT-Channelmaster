@@ -39,6 +39,33 @@ def test_classify_mention_is_urgent():
     assert classification.event_type == 'mention'
 
 
+def _msg_with_mentions(text, mentions, author='alice'):
+    """A message from a toptic.ai that decides mentions itself (TT task 156)."""
+    return _evt('message', message=text, author_information={'username': author}, mentions=mentions)
+
+
+def test_the_servers_mentions_decide_when_present():
+    # The old text rule would call both of these a mention of tt-manager; the server knows better
+    for text in ('@tt-manager2 only', 'mail x@tt-manager.example.com'):
+        classification = classify_event('tt-manager', _msg_with_mentions(text, mentions=[]))
+        assert classification.event_type == 'message', text
+        assert classification.urgency == Urgency.HIGH, text
+
+
+def test_a_mention_the_server_found_is_urgent_whatever_the_case():
+    classification = classify_event('tt-reviewer@jakob',
+                                    _msg_with_mentions('@TT-REVIEWER@JAKOB, please', mentions=['tt-reviewer@jakob']))
+    assert classification.urgency == Urgency.URGENT
+    assert classification.event_type == 'mention'
+
+
+def test_without_mentions_an_older_server_gets_the_old_rule():
+    # TODO: remove with the fallback in event_router.is_mention (TT task 156)
+    assert classify_event('tt-manager', _msg('hey @tt-manager look')).event_type == 'mention'
+    assert classify_event('tt-manager', _msg('@tt-manager2 only')).event_type == 'mention'
+    assert classify_event('tt-manager', _msg('nothing for you')).event_type == 'message'
+
+
 def test_classify_message_is_high():
     # All messages (human or agent) are HIGH. The agent sees the author in the
     # channel tag and decides for itself whether to care.
