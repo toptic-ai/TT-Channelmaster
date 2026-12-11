@@ -230,6 +230,20 @@ entrypoint applies them:
 
 ## Upgrading
 
+**To 0.3.2: pull and redeploy; check the bus directory's owner if you set `socket_dir`.** Startup now
+refuses a bus directory (`socket_dir`, else `/run/channelmaster` or `/tmp/channelmaster-<uid>`) that is
+not a real directory of the user channelmaster runs as (a symlink, a file, another uid): it logs why
+and exits instead of only warning, and the token env files of channels-mode panes go to that same
+directory under the same check. An existing directory of the right user is tightened to 0700. A bus
+client of another uid is disconnected at once. The Agent Console stream (`console_stream: true`) is
+redacted before it leaves channelmaster: the role's token, secret-named environment values and
+anything shaped like a toptic.ai, Anthropic, OpenAI or OpenBao token, a Bearer header or a private
+key, also when the pane wraps it over two rows. `sync_documents` downloads at most 50 MB per document
+and 200 documents per sync, and doesn't download a refused document again until it changes
+(`documents/.sync_too_large.json`). A TT URL that is `http://` or `ws://` to another machine is
+warned of at start (not localhost, a Kubernetes `*.svc` service or `host.docker.internal`). If
+`GET /me/` fails at boot, the agent's identity is retried and corrected by the websocket's `auth_ok`.
+
 **To 0.3.1: pull and redeploy; set `principal_user` and check your heartbeat prompts.** Event
 text can no longer pass for channelmaster's own: channelmaster's `[Documents attached]` and
 `[Hints]` blocks now come first and the sender's text last under `[Message]`, `<channel` in a
