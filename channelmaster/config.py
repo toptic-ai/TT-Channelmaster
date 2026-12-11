@@ -103,6 +103,29 @@ def parse_restart_at(restart_at: str):
     raise ValueError(f"Invalid restart_at format: {restart_at!r}")
 
 
+# Hosts a plain http:// or ws:// URL may name without a warning: the traffic doesn't leave the machine, or stays inside
+# the cluster or Docker host. Warning on those would fire on every k3s boot and teach people to ignore it.
+LOCAL_HOSTS = frozenset({'localhost', '127.0.0.1', '::1', 'host.docker.internal'})
+CLUSTER_HOST_SUFFIXES = ('.svc', '.svc.cluster.local')
+
+
+def is_internal_host(host: str | None) -> bool:
+    """Whether ``host`` is this machine, the Docker host, or a Kubernetes service."""
+    host = (host or '').lower()
+    return host in LOCAL_HOSTS or host.endswith(CLUSTER_HOST_SUFFIXES)
+
+
+def insecure_urls(tt: dict) -> list[str]:
+    """The TT URLs (url, ws_url) that would send the agents' tokens unencrypted: http:// or ws:// to another
+    machine (channelmaster audit, finding 10)."""
+    found = []
+    for key in ('url', 'ws_url'):
+        parsed = urlparse(tt.get(key) or '')
+        if parsed.scheme in ('http', 'ws') and not is_internal_host(parsed.hostname):
+            found.append(tt[key])
+    return found
+
+
 def derive_ws_url(url: str) -> str:
     """Derive a WebSocket base URL from the REST API URL.
 
