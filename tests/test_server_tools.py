@@ -2195,6 +2195,32 @@ def test_sync_downloads_no_document_beyond_the_size_cap_and_says_so(_sync_env):
     assert 'huge.bin' in report and 'not synced' in report
 
 
+def test_a_refused_document_is_not_downloaded_again_until_it_changes(_sync_env, monkeypatch):
+    """Task 224: a document over the cap cost SYNC_MAX_FILE_BYTES on every sync before it was refused again."""
+    tmp_path, fake_client, server = _sync_env
+    huge = b'x' * (server.SYNC_MAX_FILE_BYTES + 1)
+
+    def sync_with(updated, content):
+        fake_client.get.side_effect = _router({
+            '/documents/sync-manifest/': _page([_manifest_doc(42, 'huge.bin', _ME_ID, updated=updated)]),
+        })
+        fake_client.download_start.reset_mock()
+        fake_client.download_start.side_effect = _downloads({42: content})
+        monkeypatch.setattr(server, '_last_sync_time', 0.0)
+        return server.sync_documents('pull')
+
+    sync_with('T1', huge)
+    assert fake_client.download_start.call_count == 1
+
+    report = sync_with('T1', huge)
+    fake_client.download_start.assert_not_called()
+    assert 'huge.bin' in report and 'not synced' in report
+
+    sync_with('T2', b'trimmed down')
+    assert fake_client.download_start.call_count == 1
+    assert (tmp_path / 'documents' / 'own' / 'huge.bin').read_bytes() == b'trimmed down'
+
+
 def test_one_sync_downloads_at_most_the_count_cap_and_the_next_takes_the_rest(_sync_env, monkeypatch):
     tmp_path, fake_client, server = _sync_env
     monkeypatch.setattr(server, 'SYNC_MAX_DOWNLOADS', 2)
