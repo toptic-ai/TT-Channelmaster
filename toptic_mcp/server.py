@@ -960,6 +960,8 @@ def get_usage() -> str:
 # ── Workspace Document Sync ──────────────────────────────────────────────────
 
 _SYNC_MANIFEST_FILE = '.sync_manifest.json'
+# Documents the size cap refused, doc id -> the `updated` it was refused at: one isn't downloaded again until it changes
+_SYNC_TOO_LARGE_FILE = '.sync_too_large.json'
 _SYNC_COOLDOWN_SECONDS = 5 * 60
 # toptic.ai can create a document (POST /documents/) but not replace an
 # existing one's file, so local edits to a doc already on toptic.ai stay
@@ -1078,19 +1080,27 @@ def _doc_base():
     return os.environ.get(DOCUMENTS_DIR_ENV) or os.path.join(os.getcwd(), _DEFAULT_DOCUMENTS_DIR_NAME)
 
 
-def _load_manifest():
-    path = os.path.join(_doc_base(), _SYNC_MANIFEST_FILE)
+def _load_sync_state(name) -> dict:
+    path = os.path.join(_doc_base(), name)
     if os.path.exists(path):
         with open(path) as f:
             return json.load(f)
     return {}
 
 
-def _save_manifest(manifest):
+def _save_sync_state(name, state: dict) -> None:
     os.makedirs(_doc_base(), exist_ok=True)
-    path = os.path.join(_doc_base(), _SYNC_MANIFEST_FILE)
+    path = os.path.join(_doc_base(), name)
     with open(path, 'w') as f:
-        json.dump(manifest, f, indent=2)
+        json.dump(state, f, indent=2)
+
+
+def _load_manifest():
+    return _load_sync_state(_SYNC_MANIFEST_FILE)
+
+
+def _save_manifest(manifest):
+    _save_sync_state(_SYNC_MANIFEST_FILE, manifest)
 
 
 def _file_md5(path):
@@ -1131,13 +1141,21 @@ SYNC_MAX_DOWNLOADS = 200
 class DocumentTooLarge(Exception):
     """A document bigger than SYNC_MAX_FILE_BYTES: it isn't synced."""
 
+    def __init__(self):
+        super().__init__(f"larger than {SYNC_MAX_FILE_BYTES // (1024 * 1024)} MB, not synced; open it in toptic.ai")
 
-def _download_document(client, doc_id) -> bytes:
-    """A document's content for the sync; no more than SYNC_MAX_FILE_BYTES + 1 bytes are ever transferred."""
+
+def _download_document(client, doc_id, remote_updated, too_large: dict) -> bytes:
+    """A document's content for the sync; no more than SYNC_MAX_FILE_BYTES + 1 bytes are ever transferred.
+
+    ``too_large`` (doc id -> remote_updated) remembers each refusal: a document refused at this ``remote_updated``
+    is refused again without a download, so a big document doesn't cost SYNC_MAX_FILE_BYTES on every sync."""
+    if too_large.get(doc_id) == remote_updated:
+        raise DocumentTooLarge()
     content = client.download_start(f'/documents/{doc_id}/download/', SYNC_MAX_FILE_BYTES + 1)
     if len(content) > SYNC_MAX_FILE_BYTES:
-        raise DocumentTooLarge(f"larger than {SYNC_MAX_FILE_BYTES // (1024 * 1024)} MB, not synced; "
-                               "open it in toptic.ai")
+        too_large[doc_id] = remote_updated
+        raise DocumentTooLarge()
     return content
 
 
@@ -1380,6 +1398,7 @@ def sync_documents(direction: str = "status") -> str:
     client = get_client()
     doc_base = _doc_base()
     manifest = _load_manifest()
+    too_large = _load_sync_state(_SYNC_TOO_LARGE_FILE)
     # Status mode must be side-effect-free — operate on a copy so any
     # accidental mutation in the read path cannot corrupt the persisted manifest.
     if direction == 'status':
@@ -1727,7 +1746,7 @@ def sync_documents(direction: str = "status") -> str:
             if _writes_unsafe(item) or any(old in unsafe for old in item['old_paths']):
                 continue
             try:
-                content = _download_document(client, item["id"])
+                content = _download_document(client, item["id"], item['remote_updated'], too_large)
                 for path in item['paths']:
                     _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
@@ -1749,7 +1768,7 @@ def sync_documents(direction: str = "status") -> str:
             if _writes_unsafe(item):
                 continue
             try:
-                content = _download_document(client, item["id"])
+                content = _download_document(client, item["id"], item['remote_updated'], too_large)
                 for path in item['paths']:
                     _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
@@ -1806,7 +1825,7 @@ def sync_documents(direction: str = "status") -> str:
                 sidecar = _sidecar_path(item['paths'][0], 'local', item['remote_updated'])
                 _write_document_file(doc_base, sidecar, _read_document_file(item['paths'][0]))
                 # Now overwrite with remote content.
-                content = _download_document(client, item["id"])
+                content = _download_document(client, item["id"], item['remote_updated'], too_large)
                 for path in item['paths']:
                     _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
@@ -1876,6 +1895,10 @@ def sync_documents(direction: str = "status") -> str:
         report.append(f"Push: {uploaded} uploaded")
 
     _save_manifest(manifest)
+    if direction != 'status':
+        # A refusal holds until the document changes or goes
+        _save_sync_state(_SYNC_TOO_LARGE_FILE, {doc_id: updated for doc_id, updated in too_large.items()
+                                                if remote_by_id.get(doc_id, {}).get('updated') == updated})
     _last_sync_time = _time.time()
     return '\n'.join(report) if report else 'Nothing to sync.'
 

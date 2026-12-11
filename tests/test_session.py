@@ -264,6 +264,20 @@ def test_env_files_go_to_the_private_dir_and_leftovers_are_removed(tmp_path, mon
     os.remove(path)
 
 
+def test_env_files_never_go_to_a_directory_that_could_be_someone_elses(tmp_path):
+    """Task 224: SessionManager used a lenient check of its own that only warned; it now refuses like the bus."""
+    import pytest
+    from channelmaster import session as session_mod
+    from channelmaster.channel_bus import UnsafeDirectoryError
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    link = tmp_path / 'run'
+    link.symlink_to(elsewhere)
+
+    with pytest.raises(UnsafeDirectoryError):
+        session_mod.SessionManager(env_file_dir=str(link))
+
+
 def test_channels_spawn_writes_its_env_file_into_the_private_dir(monkeypatch, tmp_path):
     from channelmaster import session as session_mod
     monkeypatch.setattr(session_mod, '_STARTUP_PROMPT_TIMEOUT', 0)

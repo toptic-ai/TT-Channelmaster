@@ -19,6 +19,8 @@ import time
 
 from datetime import datetime
 
+from channelmaster.channel_bus import ensure_private_dir
+
 logger = logging.getLogger(__name__)
 
 
@@ -75,18 +77,6 @@ _SAFE_ENV_PASSTHROUGH = _BASE_ENV_PASSTHROUGH + _CLAUDE_PROVIDER_PASSTHROUGH + _
 # them; every other variable comes from the agent's env file.
 _TMUX_PANE_VARS = ('TERM', 'TMUX', 'TMUX_PANE')
 _ENV_FILE_PREFIX = 'channelmaster-env-'
-_PRIVATE_DIR_MODE = 0o700
-
-
-def ensure_private_dir(directory: str) -> None:
-    """Create `directory` if needed and restrict it to its owner."""
-    os.makedirs(directory, mode=_PRIVATE_DIR_MODE, exist_ok=True)
-    try:
-        os.chmod(directory, _PRIVATE_DIR_MODE)
-    except OSError as e:
-        # A configured directory owned by someone else; the env files
-        # themselves are still mode 0600.
-        logger.warning(f"Could not restrict {directory} to its owner: {e}")
 
 
 def remove_leftover_env_files(directory: str) -> None:

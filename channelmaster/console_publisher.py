@@ -23,6 +23,8 @@ import subprocess
 import threading
 import time
 
+from dataclasses import dataclass
+
 try:
     from websockets.sync.client import connect as ws_connect
     _HAS_WEBSOCKETS = True
@@ -72,6 +74,30 @@ def redact_secrets(text: str, known: list[str]) -> str:
     for pattern in SECRET_PATTERNS:
         text = pattern.sub(REDACTED, text)
     return text
+
+
+@dataclass(frozen=True)
+class PaneCapture:
+    """A pane's text with its wrapped rows joined, one logical line per line, and the pane's width."""
+    width: int
+    text: str
+
+
+def wrap_to_width(text: str, width: int) -> str:
+    """``text`` cut into rows of at most ``width`` characters, as the pane wraps it, trailing spaces trimmed.
+
+    Counts characters, not cells: a line with wide characters (CJK, emoji) is cut a little later than tmux cuts it."""
+    rows = []
+    for line in text.split('\n'):
+        pieces = [line[start:start + width] for start in range(0, len(line), width)] or ['']
+        rows.extend(piece.rstrip(' ') for piece in pieces)
+    return '\n'.join(rows)
+
+
+def pane_frame(capture: PaneCapture, known: list[str]) -> str:
+    """The frame viewers see: redacted on the joined lines, so a secret the pane wrapped is still found whole,
+    then wrapped back to the pane's width."""
+    return wrap_to_width(redact_secrets(capture.text, known), capture.width)
 
 
 VIEWER_SIGNAL_TYPES = frozenset({'viewer_keepalive', 'viewer_resume'})
@@ -183,11 +209,14 @@ class ConsolePublisher:
         tt_user = self._tt_username(agent_name)
         return f"{self.ws_url_base}/ws/agents/{tt_user}/console-publish/"
 
-    def _capture_pane(self, agent_name: str) -> str | None:
+    def _capture_pane(self, agent_name: str) -> PaneCapture | None:
         session = self._tmux_session_name(agent_name)
+        # -J joins the rows tmux wrapped; the width comes from the same tmux call, so it is the pane's width at that
+        # moment (someone attached may have resized it)
         try:
             result = subprocess.run(
-                ['tmux', 'capture-pane', '-t', session, '-p'],
+                ['tmux', 'display-message', '-p', '-t', session, '#{pane_width}', ';',
+                 'capture-pane', '-p', '-J', '-t', session],
                 capture_output=True, text=True, timeout=5,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError) as e:
@@ -195,7 +224,10 @@ class ConsolePublisher:
             return None
         if result.returncode != 0:
             return None
-        return result.stdout
+        width, _, text = result.stdout.partition('\n')
+        if not width.isdigit() or int(width) == 0:
+            return None
+        return PaneCapture(int(width), text)
 
     def _drain_incoming(self, ws, agent_name: str, state: dict) -> bool:
         """Drain pending incoming messages non-blockingly.
@@ -268,12 +300,12 @@ class ConsolePublisher:
                 )
 
         if not state['paused']:
-            frame = self._capture_pane(agent_name)
-            if frame is not None:
-                frame = redact_secrets(frame, state['secrets'])
-            if frame is not None and frame != state['last_frame']:
-                ws.send(json.dumps({'type': 'frame', 'data': frame}))
-                state['last_frame'] = frame
+            capture = self._capture_pane(agent_name)
+            if capture is not None:
+                frame = pane_frame(capture, state['secrets'])
+                if frame != state['last_frame']:
+                    ws.send(json.dumps({'type': 'frame', 'data': frame}))
+                    state['last_frame'] = frame
 
     def _loop(self, agent_name: str) -> None:
         logger.info("console publisher [%s]: started", agent_name)
