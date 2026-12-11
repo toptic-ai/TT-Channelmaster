@@ -10,6 +10,7 @@ import pytest
 from channelmaster.console_publisher import (
     ConsolePublisher,
     DEFAULT_IDLE_THRESHOLD_SEC,
+    PaneCapture,
     _env_idle_threshold,
 )
 
@@ -109,14 +110,14 @@ def test_capture_pane_returns_none_when_tmux_missing_session(monkeypatch):
     assert pub._capture_pane('dev') is None
 
 
-def test_capture_pane_returns_stdout_on_success(monkeypatch):
+def test_capture_pane_returns_width_and_joined_text_on_success(monkeypatch):
     import subprocess
     fake_result = subprocess.CompletedProcess(
-        args=['tmux'], returncode=0, stdout='hello world\n', stderr='',
+        args=['tmux'], returncode=0, stdout='120\nhello world\n', stderr='',
     )
     monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: fake_result)
     pub = _publisher({'dev': _role()})
-    assert pub._capture_pane('dev') == 'hello world\n'
+    assert pub._capture_pane('dev') == PaneCapture(120, 'hello world\n')
 
 
 def test_tmux_session_name_matches_session_py_convention():
@@ -234,7 +235,7 @@ def test_publisher_falls_back_to_env_when_threshold_not_passed(monkeypatch):
 
 def _make_tick_pub(monkeypatch, *, frame='screen-v1', idle_threshold=100.0):
     pub = _publisher({'dev': _role()}, idle_threshold=idle_threshold)
-    monkeypatch.setattr(pub, '_capture_pane', lambda _name: frame)
+    monkeypatch.setattr(pub, '_capture_pane', lambda _name: PaneCapture(120, frame))
     return pub
 
 
@@ -355,3 +356,52 @@ def test_the_streamed_frame_is_the_redacted_one(monkeypatch):
     frames = [json.loads(m)['data'] for m in ws.sent if json.loads(m).get('type') == 'frame']
     assert frames == ['token [redacted] here']
 
+
+
+# A secret the pane wrapped (task 224)
+
+WRAP_WIDTH = 40
+
+
+@pytest.fixture
+def own_tmux_server(monkeypatch):
+    """A tmux server of this test's own: TMUX_TMPDIR gives it its own socket and TMUX is unset, so no command reaches
+    a server the test itself may run in."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    if shutil.which('tmux') is None:
+        pytest.skip('tmux is not installed')
+    socket_dir = tempfile.mkdtemp(prefix='cm-tmux-', dir='/tmp')  # a unix socket path must stay short
+    monkeypatch.delenv('TMUX', raising=False)
+    monkeypatch.setenv('TMUX_TMPDIR', socket_dir)
+    yield
+    socket = os.path.join(socket_dir, f'tmux-{os.getuid()}', 'default')
+    subprocess.run(['tmux', '-S', socket, 'kill-server'], capture_output=True)
+    shutil.rmtree(socket_dir, ignore_errors=True)
+
+
+def test_a_secret_wrapped_at_the_pane_width_is_redacted_whole(own_tmux_server):
+    import subprocess
+    import time
+    from channelmaster.console_publisher import REDACTED, known_secrets, pane_frame
+    token, known = 'tt_live_' + 'Q' * 40, 'K' * 30
+    # Each starts a few characters before the edge: neither row holds enough of it to be recognised on its own
+    shown = ['x' * (WRAP_WIDTH - 10) + ' ' + token, 'y' * (WRAP_WIDTH - 5) + ' ' + known]
+    subprocess.run(['tmux', 'new-session', '-d', '-s', 'cm-dev', '-x', str(WRAP_WIDTH), '-y', '10',
+                    f"printf '%s\\n%s\\n' '{shown[0]}' '{shown[1]}'; sleep 30"], check=True)
+    pub = _publisher({'dev': _role()})
+    deadline = time.monotonic() + 5
+    capture = pub._capture_pane('dev')
+    while (capture is None or known not in capture.text) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        capture = pub._capture_pane('dev')
+
+    frame = pane_frame(capture, known_secrets('', {'SOME_TOKEN': known}))
+
+    assert capture.width == WRAP_WIDTH
+    assert 'QQQQ' not in frame and 'KKKK' not in frame
+    assert frame.replace('\n', '').count(REDACTED) == 2  # the marker itself may wrap
+    assert frame.startswith('x' * (WRAP_WIDTH - 10) + ' [redacted')
+    assert all(len(row) <= WRAP_WIDTH for row in frame.split('\n'))
