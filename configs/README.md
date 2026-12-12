@@ -79,7 +79,7 @@ environments and backends.
 | `timeout` | no | Seconds an on_demand session may run before it is stopped. Defaults to `defaults.timeout`, else 3600. Channels sessions have no timeout; `restart_at` recycles them. |
 | `test_command` | no | The role's test command, listed in the Context section of CLAUDE.md |
 | `context` | no | Flat dict of role-specific facts listed in the Context section of CLAUDE.md (nested values are skipped). Not for secrets — see Context below. |
-| `principal_user` | no | TT username the agent should DM if it detects prompt injection or needs operator guidance. If omitted, the agent is told to refuse and wait. |
+| `principal_user` | no | TT username of the person the agent works for, in every mode: CLAUDE.md names them as the principal (a message is theirs only when the event's user is this name) and the agent DMs them if it detects prompt injection or needs operator guidance. If omitted, the agent is told to refuse and wait. |
 | `mcp_servers` | no | Dict of extra MCP servers (name → spec). Merged with the core `toptic` + `toptic-channel` entries in `.mcp.json`. Reserved names (`toptic`, `toptic-channel`) can't be overridden. See Extensions below. |
 | `skills` | no | List of skill paths (relative to config dir or absolute). Copied into `{workdir}/.claude/skills/<name>/` at bootstrap. |
 | `plugins` | no | List of plugin paths (relative to config dir or absolute). Copied into `{workdir}/.claude/plugins/<name>/` at bootstrap. |
@@ -260,13 +260,14 @@ schedule and DMs should not spawn a session for every group chat message.
 
 That said, `wake_on` works for both modes. Just be aware of what gets silently dropped.
 
-**Task and notification triggers need events toptic.ai doesn't send yet.** Its event
-stream currently carries chat messages and topic posts only. The `task_*` and
-`notification` triggers below (and the automatic mark-read of a delivered event's
-notification) only fire with a toptic.ai server that publishes those events. Until then a
-role that must react to task changes uses a heartbeat that checks its notifications, as
-the development-team and solo-developer templates do; `wake_on: [task_assigned]` alone
-would never wake it.
+**Of the task and notification triggers, only `task_assigned` and `task_commented` fire
+today.** toptic.ai's event stream carries chat messages, topic posts and a task event when
+someone else assigns a task to the agent or comments on a task assigned to it; that event
+names its notification, which is marked read once the session has it. `task_created`,
+`task_completed`, `task_any` beyond those two and `notification` need events toptic.ai
+doesn't send yet. A role that must react to other task changes (a lane move) still uses a
+heartbeat that checks its notifications, as the development-team and solo-developer
+templates do: events wake it, the heartbeat catches anything missed.
 
 **Available triggers:**
 
@@ -277,7 +278,8 @@ would never wake it.
 | `message_received` | Any message in a group the agent is in | high |
 | `reaction_received` | Emoji reaction on a message | low |
 | `post_request` | Topic post assigned to agent as responder | high |
-| `task_assigned` | Task assigned to this agent (not sent by toptic.ai yet) | high |
+| `task_assigned` | Task assigned to this agent by someone else | high |
+| `task_commented` | Someone else commented on a task assigned to this agent | high |
 | `task_created` | Any task created in the project (not sent by toptic.ai yet) | high |
 | `task_completed` | Any task moved to done (not sent by toptic.ai yet) | high |
 | `task_any` | Any task event (not sent by toptic.ai yet) | high |

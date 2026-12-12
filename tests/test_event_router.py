@@ -39,6 +39,33 @@ def test_classify_mention_is_urgent():
     assert classification.event_type == 'mention'
 
 
+def _msg_with_mentions(text, mentions, author='alice'):
+    """A message from a toptic.ai that decides mentions itself (TT task 156)."""
+    return _evt('message', message=text, author_information={'username': author}, mentions=mentions)
+
+
+def test_the_servers_mentions_decide_when_present():
+    # The old text rule would call both of these a mention of tt-manager; the server knows better
+    for text in ('@tt-manager2 only', 'mail x@tt-manager.example.com'):
+        classification = classify_event('tt-manager', _msg_with_mentions(text, mentions=[]))
+        assert classification.event_type == 'message', text
+        assert classification.urgency == Urgency.HIGH, text
+
+
+def test_a_mention_the_server_found_is_urgent_whatever_the_case():
+    classification = classify_event('tt-reviewer@jakob',
+                                    _msg_with_mentions('@TT-REVIEWER@JAKOB, please', mentions=['tt-reviewer@jakob']))
+    assert classification.urgency == Urgency.URGENT
+    assert classification.event_type == 'mention'
+
+
+def test_without_mentions_an_older_server_gets_the_old_rule():
+    # TODO: remove with the fallback in event_router.is_mention (TT task 156)
+    assert classify_event('tt-manager', _msg('hey @tt-manager look')).event_type == 'mention'
+    assert classify_event('tt-manager', _msg('@tt-manager2 only')).event_type == 'mention'
+    assert classify_event('tt-manager', _msg('nothing for you')).event_type == 'message'
+
+
 def test_classify_message_is_high():
     # All messages (human or agent) are HIGH. The agent sees the author in the
     # channel tag and decides for itself whether to care.
@@ -432,6 +459,45 @@ def test_streaming_events_stay_out_of_the_info_log(monkeypatch, caplog):
     debug_lines = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
     assert sum('ignoring topic_post' in line for line in debug_lines) == len(events)
     queue.push.assert_not_called()
+
+
+def test_an_event_that_cannot_be_classified_is_dropped_and_the_next_one_still_arrives(monkeypatch, caplog):
+    """One unreadable event must not end the connection: the reconnect would lose it and what came after (C3)."""
+    import json
+    import logging
+    from unittest.mock import MagicMock
+
+    from channelmaster import event_router
+
+    queue = MagicMock()
+    token_manager = MagicMock()
+    token_manager.get_token.return_value = 'test-token'
+    router = event_router.EventRouter(
+        ws_url='ws://localhost', roles={'manager': {'tt_username': 'tt-manager'}},
+        token_manager=token_manager, event_queues={'manager': queue},
+    )
+    real_classify = event_router.classify_event
+
+    def classify(agent, event_data):
+        if 'boom' in json.dumps(event_data):
+            raise TypeError('unexpected shape')
+        return real_classify(agent, event_data)
+
+    monkeypatch.setattr(event_router, 'classify_event', classify)
+    first, second = _msg('boom', author='tt-developer'), _msg('@tt-manager after', author='tt-developer')
+    first['data']['content']['group'] = 40
+    first['data']['content']['pk'], second['data']['content']['pk'] = 1, 2
+    monkeypatch.setattr(event_router.ws_client, 'connect', lambda *a, **kw: _FakeWebSocket(router, [first, second]))
+
+    with caplog.at_level(logging.ERROR, logger=event_router.logger.name):
+        router._connect_and_listen('manager')
+
+    assert [c.message_id for c in (call.args[0] for call in queue.push.call_args_list)] == ['2']
+    logged = [r.getMessage() for r in caplog.records if 'could not be classified' in r.getMessage()]
+    assert len(logged) == 1
+    # The event's shape and chat, not the user's text (chats are private)
+    assert 'boom' not in logged[0]
+    assert "data.type='message'" in logged[0] and 'chat=40' in logged[0]
 
 
 # EventRouter reconnect — a catch-up for the connection gap

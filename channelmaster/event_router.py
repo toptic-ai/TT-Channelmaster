@@ -61,9 +61,11 @@ class Classification:
     body: str = ''         # actual message/event text
     chat_id: str = ''      # group or topic ID for reply routing
     chat_kind: str = ''    # 'dm' | 'group' | 'topic' | 'task' | 'notification' | 'system' | ''
+    chat_name: str = ''    # display name of the chat or topic, as the payload sends it; never a routing key
     message_id: str = ''   # message or post ID for targeting
     project_id: str = ''   # for task events — the project the task belongs to
     task_id: str = ''      # for task events — the task pk
+    task_action: str = ''  # for task events — 'assigned', 'commented', 'moved', ...
     post_id: str = ''      # for topic post events — the post pk (alias of message_id)
     topic_id: str = ''     # for topic events — the parent topic pk
     notification_id: str = ''   # PK of the TT notification for auto-read on delivery
@@ -74,6 +76,90 @@ class Classification:
     # render an explicit signal in the <channel> tag — distinct from chat-driven
     # events which omit origin entirely.
     origin: str = ''
+
+
+def one_line(value) -> str:
+    """``value`` as one line without double quotes: it goes into channelmaster's own sentence, where a newline or a
+    quote from a title or comment could end the quoted part and fake a line of channelmaster's (C1)."""
+    return ' '.join(str(value).split()).replace('"', "'")
+
+
+def describe_task_event(action: str, author: str, task_id: str, content: dict) -> str:
+    """The line an agent reads for a task event, e.g.
+    'tt-manager@jakob assigned you task 86 "Fire channel event" (P1, In Progress).' or
+    'tt-reviewer@jakob commented on task 86 "Fire channel event" (P1, Review): "Looks good"'
+
+    Everything from the task (title, lane, priority, author, comment) is user-supplied and goes in as one_line."""
+    author = one_line(author or '')
+    action = one_line(action or '')
+    task_id = one_line(task_id or '')
+    title = one_line(content.get('title') or '')
+    lane = content.get('lane') or {}
+    lane_name = ''
+    if isinstance(lane, dict):
+        lane_name = one_line(lane.get('name') or '')
+    details = ', '.join(part for part in (one_line(content.get('priority') or ''), lane_name) if part)
+    if action == 'assigned':
+        text = f"{author or 'Someone'} assigned you task {task_id}"
+    elif action == 'commented':
+        text = f"{author or 'Someone'} commented on task {task_id}"
+    else:
+        text = f"Task {task_id} {action or 'changed'}"
+        if author:
+            text += f" by {author}"
+    if title:
+        text += f' "{title}"'
+    if details:
+        text += f" ({details})"
+    comment = content.get('comment') or {}
+    excerpt = ''
+    if isinstance(comment, dict):
+        excerpt = one_line(comment.get('excerpt') or '')
+    if excerpt:
+        return f'{text}: "{excerpt}"'
+    return text + '.'
+
+
+def is_mention(agent_name: str, content: dict, text: str) -> bool:
+    """Whether a message mentions the agent: toptic.ai decides it and sends the mentioned chat members' usernames
+    as ``mentions`` with each message (a name standing on its own, case-insensitive), so every agent and the
+    inbox agree.
+
+    TODO: remove the fallback when the first toptic.ai (aihelper) release with ``mentions`` in message events is
+    deployed (TT task 156). Until then an older server sends no ``mentions``, and today's rule applies: the text
+    contains ``@<agent_name>``, which also matches a longer name or an e-mail address.
+    """
+    mentions = content.get('mentions')
+    if isinstance(mentions, list):
+        return agent_name.casefold() in {str(username).casefold() for username in mentions}
+    return f'@{agent_name}' in text
+
+
+def describe_shape(event_data) -> str:
+    """An event's type, chat id and keys, for a log line, without any user text, e.g.
+    "type='event', data.type='message', chat=40, content keys=['group', 'pk', 'text']"."""
+    if not isinstance(event_data, dict):
+        return f'not an object ({type(event_data).__name__})'
+    parts = [f"type={event_data.get('type')!r}"]
+    data = event_data.get('data')
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except (json.JSONDecodeError, TypeError):
+            return parts[0] + ', data unparseable'
+    if isinstance(data, dict):
+        parts.append(f"data.type={data.get('type')!r}")
+        content = data.get('content')
+        if isinstance(content, dict):
+            chat = content.get('group') or content.get('chat_id') or content.get('group_id')
+            if isinstance(chat, int) or (isinstance(chat, str) and chat.isdigit()):
+                parts.append(f'chat={chat}')
+            parts.append(f'content keys={sorted(map(str, content))}')
+        else:
+            parts.append(f'content {type(content).__name__}')
+    else:
+        parts.append(f'data {type(data).__name__}')
+    return ', '.join(parts)
 
 
 def classify_event(agent_name: str, event_data: dict) -> Classification:
@@ -105,8 +191,13 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
         )
 
     content_type = data.get('type', '')
+    # A payload of the wrong shape is read as empty, not raised on (C3)
     content = data.get('content', {}) or {}
+    if not isinstance(content, dict):
+        content = {}
     author_info = content.get('author_information', {}) or {}
+    if not isinstance(author_info, dict):
+        author_info = {}
     author = author_info.get('username', '') or ''
     author_type = author_info.get('type', '') or ''
 
@@ -119,6 +210,8 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
     topic_id = str(content.get('topic') or content.get('topic_id') or '')
     project_id = str(content.get('project') or content.get('project_id') or '')
     task_id = str(content.get('task') or content.get('task_id') or '')
+    # Chat events name their group (group_name), topic posts their topic (topic_title)
+    chat_name = str(content.get('group_name') or content.get('topic_title') or '')
 
     # Derive chat_kind. Message/reaction events carry the authoritative
     # group_type from TT (the toptic.ai server's message payload — 'friendship',
@@ -147,7 +240,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
 
     if content_type == 'message':
         text = content.get('text') or content.get('message') or ''
-        mention = f'@{agent_name}' in text
+        mention = is_mention(agent_name, content, text)
         # Attached docs (from the toptic.ai server's message payload). Empty/missing
         # is normal; non-list values get coerced to [] so downstream code
         # never has to defend against a malformed payload.
@@ -160,6 +253,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             author=author,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             notification_id=notification_id,
             topic_id=topic_id,
@@ -208,6 +302,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             body=emoji,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             notification_id=notification_id,
             topic_id=topic_id,
@@ -250,6 +345,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
                     body=post_text,
                     chat_id=chat_id,
                     chat_kind=chat_kind,
+                    chat_name=chat_name,
                     message_id=message_id,
                     post_id=post_id,
                     topic_id=topic_id,
@@ -270,6 +366,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
                 body=post_text,
                 chat_id=chat_id,
                 chat_kind=chat_kind,
+                chat_name=chat_name,
                 message_id=message_id,
                 post_id=post_id,
                 topic_id=topic_id,
@@ -286,6 +383,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             body=post_text,
             chat_id=chat_id,
             chat_kind=chat_kind,
+            chat_name=chat_name,
             message_id=message_id,
             post_id=post_id,
             topic_id=topic_id,
@@ -295,20 +393,26 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
         )
 
     if content_type == 'task':
-        action = content.get('action', '')
-        task_title = content.get('title') or ''
+        action = str(content.get('action') or '')
+        # The on_demand prompt shows only the summary: it names the task (review C6)
+        title = str(content.get('title') or '')
+        summary = f"Task {task_id} {action or 'event'} from {author}".strip()
+        if title:
+            summary += f': "{title[:100]}"'
         return Classification(
             urgency=Urgency.HIGH,
             event_type='task',
             author=author,
             author_type=author_type,
-            summary=f"Task {action or 'event'} from {author}".strip(),
-            body=task_title,
+            summary=summary,
+            task_action=action,
+            body=describe_task_event(action, author, task_id, content),
             chat_id=chat_id,
             chat_kind=chat_kind,
             message_id=message_id,
             project_id=project_id,
-            task_id=task_id or message_id,
+            # No fallback to message_id: on a task event that is the notification's pk, not a task
+            task_id=task_id,
             notification_id=notification_id,
             ts=ts,
             raw=event_data,
@@ -372,6 +476,7 @@ _WAKE_ON_RULES = {
     'reaction_received': ('reaction', _p_any),
     'post_request': ('post_request', _p_any),
     'task_assigned': ('task', _p_task_action('assigned')),
+    'task_commented': ('task', _p_task_action('commented')),
     'task_created': ('task', _p_task_action('created')),
     'task_completed': ('task', _p_task_action('completed')),
     'task_any': ('task', _p_any),
@@ -551,6 +656,17 @@ class EventRouter:
         if first_seen is not None and (now - first_seen) <= DEDUP_WINDOW_SECONDS:
             return True
 
+        # Assigning a task with a comment sends two events; the agent wakes once, for the assignment, and reads the
+        # task's comments as it handles it (review C5). An assignment itself is never dropped this way.
+        handoff_key = ('task-assigned', classification.task_id, classification.author)
+        if classification.event_type == 'task' and classification.task_id:
+            if classification.task_action == 'assigned':
+                cache[handoff_key] = now
+            else:
+                assigned_at = cache.get(handoff_key)
+                if assigned_at is not None and (now - assigned_at) <= DEDUP_WINDOW_SECONDS:
+                    return True
+
         cache[key] = now
         cache.move_to_end(key)
         # Evict stale entries (either window-expired or beyond size cap).
@@ -678,7 +794,13 @@ class EventRouter:
             logger.debug(f"WS [{agent_name}]: raw event ({len(raw_str)} bytes): {raw_str[:300]}")
 
             tt_username = self.roles[agent_name].get('tt_username', agent_name)
-            classification = classify_event(tt_username, event_data)
+            # One event that can't be read must not end the connection, which would reconnect and lose it (C3)
+            try:
+                classification = classify_event(tt_username, event_data)
+            except Exception:
+                # Its shape, not its text: the text is a user's message, which stays out of the ERROR log
+                logger.exception(f"WS [{agent_name}]: event could not be classified, dropped: {describe_shape(event_data)}")
+                continue
 
             # Before the INFO line: a streaming reply sends a message for
             # every chunk and a heartbeat snapshot every few seconds, which

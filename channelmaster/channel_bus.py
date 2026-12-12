@@ -113,7 +113,7 @@ def _serialize_event(seq: int, classification) -> dict:
     }
     # Optional fields — include only when populated so channel.py hint-building
     # can branch on presence without always-empty defaults cluttering the tag.
-    for attr in ("chat_kind", "topic_id", "post_id", "project_id", "task_id",
+    for attr in ("chat_kind", "chat_name", "topic_id", "post_id", "project_id", "task_id",
                  "notification_id", "documents", "origin"):
         value = getattr(classification, attr, '')
         if value:

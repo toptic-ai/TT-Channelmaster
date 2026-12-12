@@ -18,6 +18,7 @@ Configure in Claude Code as an MCP server with stdio transport:
 """
 
 import base64
+import codecs
 import copy as _copy
 import functools
 import hashlib
@@ -25,6 +26,7 @@ import json
 from http import HTTPStatus
 import mimetypes
 import os
+import re
 import sys
 import tempfile
 import time as _time
@@ -65,17 +67,18 @@ def _fmt(data) -> str:
 
 
 def _err(e: TopticAPIError) -> str:
+    detail = e.detail
+    if isinstance(detail, dict):
+        # Server's structured error shape ({code, message, status, details?}), on any status
+        # (a task link's 403 forbidden and 409 sharing_mismatch too): JSON for agent legibility, not a dict repr.
+        detail = json.dumps(detail, indent=2)
     if e.status_code == 401:
-        return f"Auth failed (401). Token may be expired. {e.detail}"
+        return f"Auth failed (401). Token may be expired. {detail}"
     if e.status_code == 403:
-        return f"Permission denied (403): {e.detail}"
+        return f"Permission denied (403): {detail}"
     if e.status_code == 404:
-        return f"Not found (404): {e.detail}"
-    if e.status_code == 400 and isinstance(e.detail, dict):
-        # Server's structured error shape ({code, message, status, details?}).
-        # JSON-format for agent legibility instead of Python dict repr.
-        return f"HTTP 400: {json.dumps(e.detail, indent=2)}"
-    return str(e)
+        return f"Not found (404): {detail}"
+    return f"HTTP {e.status_code}: {detail}"
 
 
 def _tool(fn):
@@ -111,6 +114,27 @@ def check_notifications() -> str:
         and isinstance(v, int)
     )
     return d
+
+
+@mcp.tool()
+@_tool
+def search(query: str, types: list[str] | None = None, limit: int = 20) -> str:
+    """Search tasks, task comments, projects and topics you can open.
+
+    Results come grouped by type under `data.results`: for each type a `count` (all matches) and
+    `items` (id, title, one line of `context`, `date`, site-relative `url`, project_id, project_name).
+    Types your token has no read scope for are left out of `results`; a token with none of the scopes
+    gets a permission error.
+
+    Args:
+        query: Text to find; a phrase or any single word of it matches
+        types: Only these types: task, comment, project, topic (default: all)
+        limit: Items per type, at most 100
+    """
+    params = {"q": query, "limit": limit}
+    if types:
+        params["type"] = ",".join(types)
+    return get_client().get("/search/", params=params)
 
 
 @mcp.tool()
@@ -222,21 +246,29 @@ def create_topic(title: str) -> str:
 
 @mcp.tool()
 @_tool
-def send_topic_message(topic_id: int, message: str, model: str | None = None, parent_post: int | None = None) -> str:
-    """Send a message to a topic and get the AI response.
+def send_topic_message(topic_id: int, message: str, model: str | None = None, parent_post: int | None = None,
+                       is_comment: bool = False) -> str:
+    """Send a message to a topic and get the AI response, or post it as a comment.
+
+    A comment (is_comment=True) is stored without a model answering it, so it
+    needs no model or API key: use it to add your own text to a topic. TT
+    refuses a model together with is_comment.
 
     Args:
         topic_id: The topic ID
         message: The message text
         model: AI model name, one of the names list_models returns (optional; TT then uses
-            the model last used in the topic, else the one you used last)
-        parent_post: Parent post ID to branch from (optional, uses latest post)
+            the model last used in the topic, else the one you used last). Not with is_comment.
+        parent_post: Parent post ID to branch from or reply to (optional, uses latest post)
+        is_comment: Post the message as a comment, with no AI response
     """
     payload = {"message": message}
     if model:
         payload["model"] = model
     if parent_post:
         payload["parent_post"] = parent_post
+    if is_comment:
+        payload["is_comment"] = True
     return get_client().post(f"/topics/{topic_id}/posts/", data=payload)
 
 
@@ -283,24 +315,87 @@ def detach_topic_document(topic_id: int, document_id: int) -> str:
 
 @mcp.tool()
 @_tool
-def list_documents(page: int = 1) -> str:
+def list_documents(page: int = 1, project_id: int | None = None) -> str:
     """List your own documents and those shared with you, with pagination.
+
+    With project_id, only those shared with the project, directly or through a shared folder (public isn't enough).
+    A project you aren't a member of is not found (404).
 
     Args:
         page: Page number
+        project_id: Only documents of this project (optional)
     """
-    return get_client().get("/documents/", params={"page": page})
+    params = {"page": page}
+    if project_id is not None:
+        params["project"] = project_id
+    return get_client().get("/documents/", params=params)
 
 
 @mcp.tool()
 @_tool
-def get_document(document_id: int) -> str:
-    """Get document metadata.
+def get_document(document_id: int, include_content: bool = False) -> str:
+    """Get document metadata, and with include_content=true also its text.
+
+    A text document (toptic.ai's document_type "text": plain text, Markdown, code, JSON, ...) adds `content`, cut at DOCUMENT_CONTENT_MAX_CHARS characters
+    with `content_truncated` true when it was cut. A text file that is not UTF-8 is read as Windows-1252 and
+    says so in `content_encoding`. Any other document (PDF, image, ...) adds only a
+    `content_note` saying it is binary and its size; get the file itself with sync_documents.
 
     Args:
         document_id: The document ID
+        include_content: Also return the document's text
     """
-    return get_client().get(f"/documents/{document_id}/")
+    client = get_client()
+    document = client.get(f"/documents/{document_id}/")
+    if include_content:
+        metadata = document.get("data", document)
+        download = lambda max_bytes: client.download_start(f"/documents/{document_id}/download/", max_bytes)
+        metadata.update(document_content_fields(metadata, download))
+    return document
+
+
+DOCUMENT_CONTENT_MAX_CHARS = 100_000
+# What get_document downloads at most: enough for DOCUMENT_CONTENT_MAX_CHARS characters of UTF-8 (up to 4 bytes
+# each), so a large file isn't transferred whole only to be cut (review C4)
+DOCUMENT_CONTENT_MAX_BYTES = 4 * DOCUMENT_CONTENT_MAX_CHARS
+
+
+def document_content_fields(metadata: dict, download) -> dict:
+    """The fields get_document adds for a document's content: never raw bytes, and at most
+    DOCUMENT_CONTENT_MAX_CHARS characters. ``download(max_bytes)`` fetches the body's start, one byte more than
+    DOCUMENT_CONTENT_MAX_BYTES to tell a cut file; a binary document isn't downloaded."""
+    mime_type = metadata.get("mime_type") or "application/octet-stream"
+    binary_note = {"content_note": f"Binary ({mime_type}, {metadata.get('file_size')} bytes): no text content. "
+                                   "Get the file with sync_documents(direction=\"pull\")."}
+    # toptic.ai decides what is text (its document_type); a copy of its MIME list here would drift
+    if metadata.get("document_type") != "text":
+        return binary_note
+    body = download(DOCUMENT_CONTENT_MAX_BYTES + 1)
+    cut_bytes = len(body) > DOCUMENT_CONTENT_MAX_BYTES
+    body = body[:DOCUMENT_CONTENT_MAX_BYTES]
+    if b"\x00" in body:
+        # A binary uploaded under a text name can be valid UTF-8 or cp1252, but not text
+        return binary_note
+    encoding_fields = {}
+    try:
+        # A cut file may end inside a character: the incremental decoder leaves that tail out instead of failing
+        text = codecs.getincrementaldecoder("utf-8")().decode(body, final=not cut_bytes)
+    except UnicodeDecodeError:
+        # Older German/Swiss text files are often Windows-1252; its undefined bytes still count as binary
+        try:
+            text = body.decode("cp1252")
+        except UnicodeDecodeError:
+            return binary_note
+        encoding_fields = {"content_encoding": "cp1252"}
+    if cut_bytes:
+        whole = f"a {metadata.get('file_size')}-byte file"
+    else:
+        whole = f"{len(text)} characters"
+    if cut_bytes or len(text) > DOCUMENT_CONTENT_MAX_CHARS:
+        return {"content": text[:DOCUMENT_CONTENT_MAX_CHARS], "content_truncated": True,
+                "content_note": f"Cut at {min(len(text), DOCUMENT_CONTENT_MAX_CHARS)} characters of {whole}. "
+                                "Get the whole file with sync_documents(direction=\"pull\")."} | encoding_fields
+    return {"content": text, "content_truncated": False} | encoding_fields
 
 
 @mcp.tool()
@@ -593,14 +688,63 @@ def add_task_comment(project_id: int, task_id: int, text: str) -> str:
 
 @mcp.tool()
 @_tool
+def list_task_documents(project_id: int, task_id: int) -> str:
+    """List the documents, folders, topics and instructions linked to a task.
+
+    Each entry's `id` is the link's ID (for unlink_task_document); `document_id` is the item's.
+
+    Args:
+        project_id: The project ID
+        task_id: The task ID
+    """
+    return get_client().get(f"/projects/{project_id}/tasks/{task_id}/documents/")
+
+
+@mcp.tool()
+@_tool
+def link_task_document(project_id: int, task_id: int, document_id: int, accept_sharing_change: bool = False) -> str:
+    """Link a document, folder, topic or instruction to a task, e.g. a design doc to the task it is for.
+
+    Linking never widens sharing on its own. An item the project group can already see is linked as is.
+    Otherwise only the item's owner may link it, and must pass accept_sharing_change=true, which shares
+    the item (a folder: everything in it) with the project group; without it the call fails with 409
+    sharing_mismatch. Anyone else gets 403 forbidden. Linking an item that is already linked returns the
+    existing link.
+
+    Args:
+        project_id: The project ID
+        task_id: The task ID
+        document_id: The ID of the document, folder, topic or instruction
+        accept_sharing_change: Owner only: confirm that linking shares the item with the project group
+    """
+    return get_client().post(f"/projects/{project_id}/tasks/{task_id}/documents/",
+                             data={"document_id": document_id, "accept_sharing_change": accept_sharing_change})
+
+
+@mcp.tool()
+@_tool
+def unlink_task_document(project_id: int, task_id: int, link_id: int) -> str:
+    """Remove a link between a task and an item. The item itself and its sharing stay as they are.
+
+    Args:
+        project_id: The project ID
+        task_id: The task ID
+        link_id: The link's `id` from list_task_documents (not the document_id)
+    """
+    return get_client().delete(f"/projects/{project_id}/tasks/{task_id}/documents/", params={"link_id": link_id})
+
+
+@mcp.tool()
+@_tool
 def respond_to_post(post_id: int, response: str) -> str:
     """Respond to a post request as the assigned responder.
 
     Use this when a post is waiting for YOUR response as the assigned
     responder (an incoming channel event with event_type post_request, or
     an entry of list_assigned_posts).
-    This is different from send_topic_message, which posts an AI-model
-    reply into a topic — respond_to_post is the user/agent response flow.
+    This is different from send_topic_message, which posts into a topic
+    for a model to answer, or as a comment — respond_to_post is the
+    user/agent response flow.
 
     Args:
         post_id: The post ID (from the event's message_id or post_id field)
@@ -705,6 +849,15 @@ def list_friends() -> str:
     return get_client().get("/friends/")
 
 
+# toptic.ai's usernames are Django's: letters, digits and @ . + - _, at most 150. A name of dots only would be a
+# path step ("..") in the URL it goes into (audit finding 8).
+_USERNAME = re.compile(r'[\w.@+-]{1,150}')
+
+
+def _is_username(value) -> bool:
+    return isinstance(value, str) and bool(_USERNAME.fullmatch(value)) and set(value) != {'.'}
+
+
 @mcp.tool()
 @_tool
 def get_user_profile(username: str) -> str:
@@ -713,10 +866,14 @@ def get_user_profile(username: str) -> str:
     Args:
         username: The username to look up
     """
+    if not _is_username(username):
+        return f"Error: {username!r} is not a toptic.ai username"
     return get_client().get(f"/users/{username}/")
 
 
 # ── Sharing ──────────────────────────────────────────────────────────────────
+
+SHARABLE_RESOURCE_TYPES = ('topics', 'documents', 'instructions')
 
 
 @mcp.tool()
@@ -745,6 +902,10 @@ def manage_sharing(
     """
     # Not wrapped with @_tool: returns early-error strings without hitting
     # the API in the validation-failure paths, and dispatches on `action`.
+    #
+    # The type becomes a URL segment: only these three, so it can't reach another endpoint (audit finding 8)
+    if resource_type not in SHARABLE_RESOURCE_TYPES:
+        return f"Error: resource_type must be one of {', '.join(SHARABLE_RESOURCE_TYPES)}"
     #
     # The toptic.ai server takes a share target in two fields:
     #   target_type:  'user' | 'group'
@@ -937,6 +1098,9 @@ def _file_md5(path):
         return hashlib.md5(f.read()).hexdigest()
 
 
+_RESERVED_FILE_NAMES = frozenset(('claude.md', 'claude.local.md', 'agents.md'))
+
+
 def _safe_path_segment(value) -> str:
     """Sanitize a remote-supplied string for use as a single path component.
 
@@ -950,7 +1114,42 @@ def _safe_path_segment(value) -> str:
     # after the separator replace above.
     while '..' in s:
         s = s.replace('..', '_')
-    return s.strip() or '_'
+    s = s.strip() or '_'
+    # Never a dot-file or dot-folder (.claude, .git, .mcp.json) nor an instruction file Claude Code reads wherever
+    # it lies (audit finding 7)
+    if s.startswith('.') or s.casefold() in _RESERVED_FILE_NAMES:
+        s = '_' + s
+    return s
+
+
+def _write_document_file(doc_base, path, content: bytes) -> None:
+    """Write ``content`` to ``path``, a file inside the documents folder ``doc_base``, never through a symlink.
+
+    The folder is checked after it is created: a symlinked folder that leads out of ``doc_base`` is refused. The
+    content goes to a new temp file beside the target (mkstemp: O_EXCL and O_NOFOLLOW) and replaces the target in
+    one step, so a symlink standing at ``path`` is replaced itself, never written through (audit finding 7).
+    """
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    base = os.path.realpath(doc_base)
+    if os.path.commonpath([base, os.path.realpath(folder)]) != base:
+        raise OSError(f"{os.path.relpath(path, doc_base)} leads outside the documents folder")
+    fd, temp_path = tempfile.mkstemp(dir=folder, prefix='.sync-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(content)
+        os.replace(temp_path, path)
+    except BaseException:
+        os.unlink(temp_path)
+        raise
+
+
+def _read_document_file(path) -> bytes:
+    """A local document's content, never through a symlink: a link in the documents folder could push any file
+    the agent can read (audit finding 7)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as f:
+        return f.read()
 
 
 # TT group types whose path is the doc owner's name rather than the group's.
@@ -1409,6 +1608,9 @@ def sync_documents(direction: str = "status") -> str:
                 if filename.startswith('.') or _is_sidecar(filename):
                     continue
                 filepath = os.path.join(root, filename)
+                # A link could push a file from anywhere the agent can read
+                if os.path.islink(filepath):
+                    continue
                 if filepath in tracked_paths:
                     continue
                 to_upload.append({
@@ -1483,9 +1685,7 @@ def sync_documents(direction: str = "status") -> str:
                     holder_hashes = {stored_hashes.get(h) for h in stored_holders.get(old, ())}
                     if os.path.exists(old) and _file_md5(old) not in holder_hashes:
                         sidecar = _sidecar_path(item['paths'][0], 'local', item['remote_updated'])
-                        os.makedirs(os.path.dirname(sidecar), exist_ok=True)
-                        with open(old, 'rb') as src, open(sidecar, 'wb') as dst:
-                            dst.write(src.read())
+                        _write_document_file(doc_base, sidecar, _read_document_file(old))
                         report.append(
                             f"  re-placed: {item['title']} — local edit kept as "
                             f"{os.path.relpath(sidecar, doc_base)}"
@@ -1510,9 +1710,7 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 content = client.download(f'/documents/{item["id"]}/download/')
                 for path in item['paths']:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, 'wb') as f:
-                        f.write(content)
+                    _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
                     'title': item['title'],
                     'remote_updated': item['remote_updated'],
@@ -1530,9 +1728,7 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 content = client.download(f'/documents/{item["id"]}/download/')
                 for path in item['paths']:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, 'wb') as f:
-                        f.write(content)
+                    _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
                     'title': item['title'],
                     'remote_updated': item['remote_updated'],
@@ -1585,14 +1781,11 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 # Save current local (the agent's edit) as sidecar.
                 sidecar = _sidecar_path(item['paths'][0], 'local', item['remote_updated'])
-                with open(item['paths'][0], 'rb') as src, open(sidecar, 'wb') as dst:
-                    dst.write(src.read())
+                _write_document_file(doc_base, sidecar, _read_document_file(item['paths'][0]))
                 # Now overwrite with remote content.
                 content = client.download(f'/documents/{item["id"]}/download/')
                 for path in item['paths']:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, 'wb') as f:
-                        f.write(content)
+                    _write_document_file(doc_base, path, content)
                 manifest[item['id']] = {
                     'title': item['title'],
                     'remote_updated': item['remote_updated'],
@@ -1633,12 +1826,11 @@ def sync_documents(direction: str = "status") -> str:
             try:
                 mime = mimetypes.guess_type(item['path'])[0] or 'application/octet-stream'
                 # Create the doc — multipart so binary/PDF/image work.
-                with open(item['path'], 'rb') as f:
-                    result = client.post(
-                        '/documents/',
-                        data={'title': item['title']},
-                        files={'file': (item['title'], f, mime)},
-                    )
+                result = client.post(
+                    '/documents/',
+                    data={'title': item['title']},
+                    files={'file': (item['title'], _read_document_file(item['path']), mime)},
+                )
                 item['id'] = str(result.get('data', {}).get('id', ''))
 
                 if item['id']:

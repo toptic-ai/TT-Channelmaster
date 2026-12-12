@@ -94,3 +94,32 @@ def test_default_api_url_is_public_toptic(monkeypatch):
     monkeypatch.setenv('TOPTIC_TOKEN', 'fake-token')
     monkeypatch.delenv('TOPTIC_API_URL', raising=False)
     assert TopticClient().base_url == 'https://toptic.ai/api/v1'
+
+
+def test_download_start_stops_reading_at_max_bytes(monkeypatch):
+    """Review C4: only the start of a large file crosses the wire."""
+    import httpx
+    client = _make_client(monkeypatch)
+    sent = []
+
+    def chunks():
+        for _ in range(100):
+            sent.append(1)
+            yield b'x' * 1000
+
+    client._client = httpx.Client(base_url='http://example/api/v1',
+                                  transport=httpx.MockTransport(lambda request: httpx.Response(200, content=chunks())))
+
+    assert client.download_start('/documents/42/download/', 2500) == b'x' * 2500
+    assert len(sent) == 3
+
+
+def test_download_start_raises_on_error_status(monkeypatch):
+    import httpx
+    client = _make_client(monkeypatch)
+    client._client = httpx.Client(base_url='http://example/api/v1', transport=httpx.MockTransport(
+        lambda request: httpx.Response(404, json={'detail': 'gone'})))
+
+    with pytest.raises(TopticAPIError) as excinfo:
+        client.download_start('/documents/42/download/', 10)
+    assert (excinfo.value.status_code, excinfo.value.detail) == (404, 'gone')

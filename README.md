@@ -230,6 +230,32 @@ entrypoint applies them:
 
 ## Upgrading
 
+**To 0.3.1: pull and redeploy; set `principal_user` and check your heartbeat prompts.** Event
+text can no longer pass for channelmaster's own: channelmaster's `[Documents attached]` and
+`[Hints]` blocks now come first and the sender's text last under `[Message]`, `<channel` in a
+message or document title is neutralized, and a task's title or comment can't add a line to
+channelmaster's sentence. Every mode now gets the prompt-injection rules in CLAUDE.md, on_demand
+prompts fence their events as untrusted, and agents are told how to recognise a real heartbeat.
+Set `principal_user` per role (configs/README.md) so CLAUDE.md names who the agent works for;
+without it the agent refuses and waits. **Task notifications are no longer marked read on
+delivery**: the agent marks each one read once handled, with the id its hint names, so make sure
+your deployed heartbeat or check-in prompts mark handled notifications read (as
+`configs/development-team/prompts/` do), or unread task notifications accumulate.
+`sync_documents` never writes a document as `CLAUDE.md`, `AGENTS.md` or a dot-file and never
+writes or pushes through a symlink; `get_document` downloads at most 400 kB of a large file.
+
+**To 0.3.0: deploy ai_helper 0.21.0 first, then redeploy.** Agents now wake on task events
+(task assigned, comment on their task) with who did it and an excerpt; the `<channel>` tag
+names the chat; mentions come from toptic.ai's message payload instead of matching `@name` in
+the text. New MCP tools list, link and unlink a task's documents; `get_document` can return a
+text document's content (capped, Latin-1 included, never a binary's bytes);
+`send_topic_message` posts comments without a model; `list_documents` filters by project;
+a new `search` tool searches tasks, comments, projects and topics through ai_helper's
+`/api/v1/search/`, within the token's scopes.
+These read fields, filters and the search endpoint that ai_helper 0.21.0 adds, so on an older
+ai_helper the events carry less, the project filter returns the unfiltered list and `search`
+fails. Redeploy with `ttcm docker <config>` or `ttcm k8s <config>` so the image is rebuilt.
+
 **To 0.2.1: pull and redeploy.** 0.2.0 installed the unpinned `mcp`, whose 2.x release no
 longer exports `FastMCP`, so agents ran without the toptic.ai tools; and its channels sessions
 answered Claude Code's startup prompts on a timer, picked "Exit" and crash-looped after about
