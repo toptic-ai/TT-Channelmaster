@@ -145,7 +145,7 @@ setup_ssh_keys "$OVERLAY_DIR"
 
 build_docker_image "tt-channelmaster:latest"
 
-info "Importing to k3s..."
+info "Importing to k3s (sudo may ask for your password here)..."
 # Don't swallow errors — if import fails, we'll keep deploying with a stale
 # image and the pod will silently run old code. The output is a single line
 # per image ("unpacking ..."), small enough to keep visible.
