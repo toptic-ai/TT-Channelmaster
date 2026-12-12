@@ -583,13 +583,16 @@ setup_ssh_keys() {
 
     step "SSH Deploy Keys"
 
+    # Both files are created even with no git repos: k8s.sh always lists them in
+    # the git-ssh-keys secret, which the Deployment mounts as required, and
+    # kustomize stops on a listed file that doesn't exist.
+    > "${output_dir}/known_hosts"
+    > "${output_dir}/ssh_config"
+
     if [ -z "$GIT_HOSTS" ]; then
         info "No git repos configured — skipping SSH setup"
         return
     fi
-
-    > "${output_dir}/known_hosts"
-    > "${output_dir}/ssh_config"
 
     local KEY="${output_dir}/id_ed25519"
     local NEED_KEY=false

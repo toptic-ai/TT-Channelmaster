@@ -10,6 +10,7 @@ bundle tests put the test interpreter on PATH as python3 instead.
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -102,6 +103,9 @@ def test_bao_exec_runs_with_empty_stdin(bin_dir, fake_cluster):
 
 def test_verify_agent_identity_sends_the_token_in_a_header_on_stdin(bin_dir):
     me = json.dumps({'data': {'username': 'tt-dev', 'display_name': 'Dev'}})
+    # Not a recording stand-in: those read stdin, which here is the script's own input. step() sleeps 0.3 s.
+    (bin_dir / 'sleep').write_text('#!/bin/bash\nexit 0\n')
+    (bin_dir / 'sleep').chmod(0o755)
     _stand_in(bin_dir, 'curl', f"echo '{me}'")
     script = f'''
         ROLES=tt-dev; TT_URL=https://toptic.example/api/v1
@@ -260,3 +264,90 @@ def test_archive_name_matches_the_packer(bin_dir):
     result = _run('printf %s "$EXTENSIONS_ARCHIVE_NAME"', bin_dir)
     assert result.returncode == 0, result.stderr
     assert result.stdout == EXTENSIONS_ARCHIVE_NAME
+
+
+# The k8s overlay
+
+_ALL_CONFIGS = sorted(
+    name for name in os.listdir(os.path.join(_REPO_ROOT, 'configs'))
+    if os.path.isfile(os.path.join(_REPO_ROOT, 'configs', name, 'channelmaster.yaml'))
+)
+
+
+def _listed_files(kustomization):
+    """Every file a generator in the kustomization reads, relative to the overlay."""
+    listed = []
+    for generator in kustomization.get('secretGenerator', []) + kustomization.get('configMapGenerator', []):
+        for entry in generator.get('files') or []:
+            listed.append(entry.split('=', 1)[-1])
+    return listed
+
+
+@pytest.fixture
+def k8s_deploy(bin_dir, pyyaml_python3, tmp_path):
+    """Runs deploy/k8s.sh on a config in a scratch copy of the repo, with kubectl, docker, sudo,
+    curl and ssh replaced by stand-ins that succeed, and returns the overlay folder it generated.
+    The script stops at nothing but a real cluster, so everything up to `kubectl apply` is real."""
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    for name in ('deploy', 'toptic_mcp', 'channelmaster', 'configs', 'docker', 'BRANDING', 'VERSION'):
+        source = os.path.join(_REPO_ROOT, name)
+        if os.path.isdir(source):
+            subprocess.run(['cp', '-r', source, str(repo / name)], check=True)
+        else:
+            subprocess.run(['cp', source, str(repo / name)], check=True)
+    (repo / 'k8s').mkdir()
+    subprocess.run(['cp', '-r', os.path.join(_REPO_ROOT, 'k8s', 'base'), str(repo / 'k8s' / 'base')], check=True)
+
+    for name in ('kubectl', 'docker', 'sudo', 'ssh-keyscan'):
+        _stand_in(bin_dir, name, 'exit 0')
+    _stand_in(bin_dir, 'curl', 'echo \'{"data": {"username": "bot", "display_name": "Bot"}}\'')
+    # Configs with repos generate a deploy key and test it against each git host
+    _stand_in(bin_dir, 'ssh', 'echo "Welcome to the stand-in git host"')
+
+    def run(config):
+        with open(repo / 'configs' / config / 'channelmaster.yaml') as f:
+            roles = (yaml.safe_load(f) or {}).get('roles', {})
+        env = {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'HOME': str(tmp_path)}
+        overlay = repo / 'k8s' / 'overlays' / config
+        if any(role.get('repos') for role in roles.values()):
+            # A deploy key from an earlier run: a new one stops the script at a "press enter" prompt
+            # that its readline-based URL prompt has already swallowed the input for.
+            overlay.mkdir(parents=True)
+            subprocess.run(['ssh-keygen', '-t', 'ed25519', '-N', '', '-q', '-f', str(overlay / 'id_ed25519')],
+                           check=True)
+        for role in roles:
+            env['TT_TOKEN_' + role.upper().replace('-', '_')] = 'tt_live_sample_token'
+        # Empty lines answer the URL prompt (its default is kept)
+        result = subprocess.run(['bash', str(repo / 'deploy' / 'k8s.sh'), f'configs/{config}'],
+                                input='\n' * 8, capture_output=True, text=True, env=env, cwd=repo)
+        return result, overlay
+
+    return run
+
+
+@pytest.mark.parametrize('config', _ALL_CONFIGS)
+def test_k8s_overlay_has_every_file_its_kustomization_lists(k8s_deploy, config):
+    result, overlay = k8s_deploy(config)
+    assert result.returncode == 0, result.stdout[-1500:] + result.stderr
+    kustomization = yaml.safe_load((overlay / 'kustomization.yaml').read_text())
+    missing = [name for name in _listed_files(kustomization) if not (overlay / name).is_file()]
+    assert missing == []
+
+
+@pytest.mark.skipif(shutil.which('kubectl') is None, reason='needs a real kubectl to render the overlay')
+@pytest.mark.parametrize('config', _ALL_CONFIGS)
+def test_k8s_overlay_renders_with_kubectl(k8s_deploy, config):
+    real_kubectl = shutil.which('kubectl')
+    result, overlay = k8s_deploy(config)
+    assert result.returncode == 0, result.stdout[-1500:] + result.stderr
+    rendered = subprocess.run([real_kubectl, 'kustomize', str(overlay)], capture_output=True, text=True)
+    assert rendered.returncode == 0, rendered.stderr
+
+
+def test_k8s_overlay_of_a_config_without_repos_ships_empty_ssh_files(k8s_deploy):
+    """The git-ssh-keys secret is mounted as required, so it must exist even with nothing to put in it."""
+    result, overlay = k8s_deploy('extensions-example')
+    assert result.returncode == 0, result.stdout[-1500:] + result.stderr
+    assert (overlay / 'known_hosts').read_text() == ''
+    assert (overlay / 'ssh_config').read_text() == ''
