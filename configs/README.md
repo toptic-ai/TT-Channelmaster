@@ -83,7 +83,7 @@ environments and backends.
 | `mcp_servers` | no | Dict of extra MCP servers (name → spec). Merged with the core `toptic` + `toptic-channel` entries in `.mcp.json`. Reserved names (`toptic`, `toptic-channel`) can't be overridden. See Extensions below. |
 | `skills` | no | List of skill paths (relative to config dir or absolute). Copied into `{workdir}/.claude/skills/<name>/` at bootstrap. |
 | `plugins` | no | List of plugin paths (relative to config dir or absolute). Copied into `{workdir}/.claude/plugins/<name>/` at bootstrap. |
-| `console_stream` | no | `true` publishes the agent's tmux pane to TT's Agent Console as a live WebSocket stream (channels mode only). Stream idles when no viewer is attached; tune with `CONSOLE_IDLE_THRESHOLD_SEC`. |
+| `console_stream` | no | `true` publishes the agent's tmux pane to TT's Agent Console as a live WebSocket stream (channels mode only); off by default. Tokens, keys, Bearer headers and private keys on screen are replaced by `[redacted]` (shapes it knows, plus the role's token and secret-named environment values), but anything else the agent shows reaches its viewers, so turn it on only where they may see the agent's work. Stream idles when no viewer is attached; tune with `CONSOLE_IDLE_THRESHOLD_SEC`. |
 | `project_dir` | no | Absolute path to a host folder bind-mounted via `PROJECT_MOUNT` (docker only). When set, channelmaster does not clone `repos:` or run cleanup — the folder is the agent's attached project, fully owned by the developer. See "Attached project folders" below. |
 
 \* Either `role` or `role_file` is required for claude-code roles.

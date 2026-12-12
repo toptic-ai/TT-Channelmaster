@@ -500,6 +500,24 @@ def test_an_event_that_cannot_be_classified_is_dropped_and_the_next_one_still_ar
     assert "data.type='message'" in logged[0] and 'chat=40' in logged[0]
 
 
+def test_auth_ok_corrects_a_role_name_that_stood_in_for_the_identity(monkeypatch):
+    """GET /me/ failed at boot, so the role name stood in; the websocket's auth_ok says who the token is (audit 10)."""
+    from unittest.mock import MagicMock
+
+    from channelmaster import event_router
+
+    token_manager = MagicMock()
+    token_manager.get_token.return_value = 'test-token'
+    roles = {'manager': {'tt_username': 'manager'}}
+    router = event_router.EventRouter(ws_url='ws://localhost', roles=roles, token_manager=token_manager,
+                                      event_queues={'manager': MagicMock()})
+    monkeypatch.setattr(event_router.ws_client, 'connect', lambda *a, **kw: _FakeWebSocket(router, []))
+
+    router._connect_and_listen('manager')
+
+    assert roles['manager']['tt_username'] == 'tt-manager'
+
+
 # EventRouter reconnect — a catch-up for the connection gap
 
 

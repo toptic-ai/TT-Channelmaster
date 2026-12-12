@@ -396,3 +396,71 @@ def test_channel_bus_server_end_to_end(tmp_path):
         client.close()
     finally:
         server.stop()
+
+
+# The bus directory and its clients belong to this user (channelmaster audit, finding 9)
+
+
+def test_a_missing_bus_directory_is_created_private(tmp_path):
+    from channelmaster.channel_bus import ensure_private_dir
+    path = tmp_path / 'channelmaster-1000'
+    ensure_private_dir(str(path))
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o700
+
+
+def test_an_own_bus_directory_open_to_others_is_tightened(tmp_path):
+    from channelmaster.channel_bus import ensure_private_dir
+    path = tmp_path / 'wide'
+    path.mkdir(mode=0o777)
+    os.chmod(path, 0o777)
+    ensure_private_dir(str(path))
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o700
+
+
+def test_a_symlinked_or_foreign_bus_directory_is_refused(tmp_path, monkeypatch):
+    from channelmaster.channel_bus import UnsafeDirectoryError, ensure_private_dir
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    link = tmp_path / 'channelmaster-1000'
+    link.symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(UnsafeDirectoryError, match='symlink'):
+        ensure_private_dir(str(link))
+
+    # Pre-created by another local user: this process runs as some other uid than the directory's owner
+    theirs = tmp_path / 'theirs'
+    theirs.mkdir(mode=0o700)
+    monkeypatch.setattr(os, 'getuid', lambda: os.lstat(theirs).st_uid + 1)
+    with pytest.raises(UnsafeDirectoryError, match='belongs to uid'):
+        ensure_private_dir(str(theirs))
+
+
+def test_a_bus_client_of_another_uid_is_refused_and_one_of_this_uid_served(tmp_path, monkeypatch):
+    """The peer's uid comes from the kernel (SO_PEERCRED); here it is made another uid's."""
+    from channelmaster import channel_bus
+    from channelmaster.channel_bus import ChannelBusServer
+    if not hasattr(socket, 'SO_PEERCRED'):
+        pytest.skip('SO_PEERCRED is Linux only')
+    queue = EventQueue("tt-manager")
+    server = ChannelBusServer(socket_dir=str(tmp_path / "sockets"), queues={"tt-manager": queue})
+    server.start()
+    path = os.path.join(str(tmp_path / "sockets"), "tt-manager.sock")
+
+    def connect_and_read():
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(2)
+        client.connect(path)
+        try:
+            return client.recv(4096)
+        except socket.timeout:
+            return None
+        finally:
+            client.close()
+
+    try:
+        monkeypatch.setattr(channel_bus, 'peer_uid', lambda sock: os.getuid() + 1)
+        assert connect_and_read() == b'', 'closed at once, nothing read'
+        monkeypatch.setattr(channel_bus, 'peer_uid', lambda sock: os.getuid())
+        queue.push(Classification(urgency=Urgency.HIGH, event_type='message', summary='hi', body='hi'))
+        assert connect_and_read(), 'this user\'s session gets its events'
+    finally:
+        server.stop()

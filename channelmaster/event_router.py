@@ -745,6 +745,13 @@ class EventRouter:
                     time.sleep(WS_AUTH_RETRY_DELAY_SECONDS)
                     return
                 logger.info(f"WS [{agent_name}]: authenticated as {resp.get('username')}")
+                # toptic.ai's word on who the token is: it corrects the role name that stands in when GET /me/
+                # failed at boot, so the agent recognises its own messages and the post requests addressed to it
+                username = resp.get('username')
+                if username and self.roles[agent_name].get('tt_username') != username:
+                    logger.warning(f"WS [{agent_name}]: identity is {username} "
+                                   f"(was {self.roles[agent_name].get('tt_username')!r})")
+                    self.roles[agent_name]['tt_username'] = username
 
             self._last_contact[agent_name] = datetime.now(timezone.utc)
             self._on_authenticated(agent_name)
