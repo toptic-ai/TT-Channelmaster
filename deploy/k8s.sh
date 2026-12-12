@@ -6,7 +6,8 @@
 #   bash deploy/k8s.sh configs/development-team
 #
 # What it does:
-#   1. Reads your config folder + prompts for TT URL
+#   1. Reads your config folder + prompts for TT URL, packs the roles'
+#      skills, plugins and MCP scripts
 #   2. Sets up secret management (OpenBao or plain env vars)
 #   3. Collects API tokens (from env, interactively, or OpenBao)
 #   4. Verifies each token against TT (GET /me/)
@@ -40,6 +41,15 @@ resolve_profile
 OVERLAY_DIR="${K8S_DIR}/overlays/${PROFILE}"
 info "Overlay: ${B}k8s/overlays/${PROFILE}${D}"
 mkdir -p "$OVERLAY_DIR"
+
+# ── Extension files ──────────────────────────────────────────────────────────
+
+# Packed into the overlay here, before any prompt, build or import, so a role
+# that lists a missing skill, plugin or MCP script stops the deploy at once.
+# The archive goes into the channelmaster-extensions ConfigMap below, which
+# stays empty when there is nothing to ship.
+step "Extension Files"
+prepare_extension_bundle "$CONFIG_DIR" "$OVERLAY_DIR" || exit 1
 
 # ── Secret management (OpenBao or env) ───────────────────────────────────────
 
@@ -263,6 +273,21 @@ fi
 MCP_FILES="      - server.py\n      - client.py\n"
 [ -f "${OVERLAY_DIR}/channel.py" ] && MCP_FILES="${MCP_FILES}      - channel.py\n"
 
+# Generated on every deploy, holding the archive when prepare_extension_bundle
+# packed one and nothing otherwise. So the Deployment's volume always names
+# this profile's ConfigMap, never the unprefixed one every profile in the
+# namespace would share; `kubectl apply` empties one an earlier deploy filled;
+# and teardown with `kubectl delete -k` removes it. kustomize stores the
+# archive, which is not UTF-8, under binaryData.
+EXTENSIONS_FILES=""
+if [ -f "${OVERLAY_DIR}/${EXTENSIONS_ARCHIVE_NAME}" ]; then
+    EXTENSIONS_FILES="    files:
+      - ${EXTENSIONS_ARCHIVE_NAME}
+"
+fi
+EXTENSIONS_CONFIGMAP="  - name: channelmaster-extensions
+${EXTENSIONS_FILES}"
+
 cat > "${OVERLAY_DIR}/kustomization.yaml" << KUSTEOF
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -294,7 +319,7 @@ configMapGenerator:
 ${CONFIG_LITERALS}  - name: toptic-mcp
     files:
 $(echo -e "$MCP_FILES")
-generatorOptions:
+${EXTENSIONS_CONFIGMAP}generatorOptions:
   disableNameSuffixHash: true
 KUSTEOF
 ok "Generated kustomization.yaml"

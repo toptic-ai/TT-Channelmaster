@@ -679,3 +679,59 @@ build_docker_image() {
     fi
 }
 
+# ── Extension files ──────────────────────────────────────────────────────────
+
+# On k3s only the resolved channelmaster.yaml reaches the pod, so the files the
+# roles list under skills, plugins and mcp_servers travel packed in this
+# archive, shipped as a ConfigMap and unpacked by docker/extensions.sh. Must
+# match EXTENSIONS_ARCHIVE_NAME in channelmaster/extension_bundle.py, which
+# writes it.
+EXTENSIONS_ARCHIVE_NAME="extensions.tar.gz"
+
+# Run the packer with the given arguments (see channelmaster/extension_bundle.py
+# for its two forms). Paths must be absolute: the packer runs from REPO_ROOT.
+# When it refuses the config, prints its error and returns 1.
+_run_extension_packer() {
+    local output
+
+    if ! output=$(cd "$REPO_ROOT" && python3 -m channelmaster.extension_bundle "$@" 2>&1); then
+        fail "Extension files: ${output#error: }"
+        return 1
+    fi
+}
+
+# Pack the extension files of the config in <config_dir> into
+# <overlay_dir>/extensions.tar.gz, or leave no archive there when the roles
+# reference none; deploy/k8s.sh then ships an empty ConfigMap. Returns 1 when
+# a listed file is missing or leaves the config folder, when a link in the
+# tree dangles or leads outside it, when the tree holds a special file, or
+# when the archive is too large for a ConfigMap.
+prepare_extension_bundle() {
+    local config_dir=$1 overlay_dir=$2
+    local archive="${overlay_dir}/${EXTENSIONS_ARCHIVE_NAME}"
+
+    # The overlay folder outlives deploys, and the packer leaves the archive
+    # alone when it refuses the config. Removed first, the overlay never holds
+    # an archive this run did not write, with extensions the config may no
+    # longer list.
+    rm -f "$archive"
+    _run_extension_packer "$config_dir" "$archive" || return 1
+    if [ -f "$archive" ]; then
+        ok "Extension files packed ($(wc -c < "$archive") bytes)"
+    else
+        info "No extension files to ship"
+    fi
+}
+
+# Check that every file the roles of the config in <config_dir> list exists and
+# stays inside the config folder, and write nothing. Docker mounts the folder
+# as it is, so the rules only the k3s archive needs (links, special files,
+# size) do not apply: a virtualenv under mcp/ works through the bind mount.
+# Returns 1 when a listed file breaks a rule.
+check_extensions() {
+    local config_dir=$1
+
+    _run_extension_packer --check "$config_dir" || return 1
+    ok "Extension files checked"
+}
+

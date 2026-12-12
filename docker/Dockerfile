@@ -27,6 +27,8 @@ COPY channelmaster/ ./channelmaster/
 COPY toptic_mcp/ /opt/toptic-mcp/
 COPY BRANDING VERSION /app/
 COPY docker/entrypoint.sh /entrypoint.sh
+# Sourced by the entrypoint, which looks for it next to itself.
+COPY docker/extensions.sh /extensions.sh
 RUN chmod +x /entrypoint.sh
 
 # Create dirs. /run/channelmaster is the default Unix socket parent for

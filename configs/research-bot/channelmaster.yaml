@@ -14,7 +14,7 @@
 # its own agent account on toptic.ai. Then log the agent in to Claude Code
 # with `ttcm login researcher`, or set ANTHROPIC_API_KEY.
 #
-# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# To adapt it, copy the folder to configs/<your-name>/ (only the seven
 # templates are tracked by git).
 
 # The two MCP servers every session gets, as paths inside the container (these

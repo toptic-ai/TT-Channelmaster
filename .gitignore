@@ -23,9 +23,10 @@ logs/
 agents/
 
 # Config folders (each deployment has its own).
-# All six templates are committed. Custom deployments you create are gitignored.
+# All seven templates are committed. Custom deployments you create are gitignored.
 configs/*/
 !configs/development-team/
+!configs/extensions-example/
 !configs/minimal/
 !configs/research-bot/
 !configs/report-bot/
