@@ -161,6 +161,58 @@ Copy one to `configs/<your-name>/` before editing; only the templates are tracke
 
 See [configs/README.md](configs/README.md) for the full configuration reference.
 
+## Using only the toptic.ai MCP server
+
+You don't need channelmaster to give an assistant access to toptic.ai. The `toptic` MCP server in this
+repository (`toptic_mcp/server.py`) is a stand-alone program: Claude Desktop, Claude Code or any other MCP
+client can start it and gets the toptic.ai tools (topics, documents, projects and tasks, messages, search, ...)
+as the account your token belongs to. What you don't get is what channelmaster adds on top: no events
+pushed into the session, no heartbeats, no agent lifecycle. The assistant acts when you talk to it.
+
+You need a toptic.ai account and an API token (`tt_live_...`) with the scopes you want the assistant to
+have. The tools can only do what the token allows.
+
+1. Get the code and its two dependencies (Python 3.10 or newer):
+
+   ```bash
+   git clone https://github.com/toptic-ai/TT-Channelmaster.git
+   cd TT-Channelmaster
+   python3 -m venv .venv
+   .venv/bin/pip install 'mcp<2' httpx
+   ```
+
+2. Add the server to your client. In Claude Desktop, open Settings > Developer > Edit Config
+   (`claude_desktop_config.json`) and add, with absolute paths:
+
+   ```json
+   {
+     "mcpServers": {
+       "toptic": {
+         "command": "/path/to/TT-Channelmaster/.venv/bin/python",
+         "args": ["/path/to/TT-Channelmaster/toptic_mcp/server.py"],
+         "env": {
+           "TOPTIC_API_URL": "https://toptic.ai/api/v1",
+           "TOPTIC_TOKEN": "tt_live_..."
+         }
+       }
+     }
+   }
+   ```
+
+   In Claude Code the same thing is one command:
+
+   ```bash
+   claude mcp add toptic -e TOPTIC_API_URL=https://toptic.ai/api/v1 -e TOPTIC_TOKEN=tt_live_... \
+     -- /path/to/TT-Channelmaster/.venv/bin/python /path/to/TT-Channelmaster/toptic_mcp/server.py
+   ```
+
+3. Restart the client. Ask it to list your toptic.ai notifications: if the `toptic` tools show up and answer,
+   it works. The server starts without a token, but every tool then answers `TOPTIC_TOKEN env var is required`.
+
+`TOPTIC_API_URL` is the API of your toptic.ai server and defaults to `https://toptic.ai/api/v1`. Set
+`TOPTIC_DOCUMENTS_DIR` to the folder `sync_documents` should use (default: a `documents` folder in the
+client's working directory). Keep the token out of files you share: it is the account.
+
 ## Deployment
 
 **Bare metal / local dev** — run directly with Python as above.
