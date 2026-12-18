@@ -296,7 +296,13 @@ def ensure_private_dir(path: str) -> None:
     elsewhere) could plant the bus socket and feed forged events, or read the token env files kept there (audit
     finding 9).
     """
-    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+    except FileExistsError:
+        # A file or a dangling symlink is in the way: the check below names it, instead of a traceback at startup
+        pass
+    except NotADirectoryError as e:
+        raise UnsafeDirectoryError(f"{path} cannot be created: a part of its path is a file; remove that file") from e
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise UnsafeDirectoryError(f"{path} is not a directory of its own (a symlink or a file); remove it")
