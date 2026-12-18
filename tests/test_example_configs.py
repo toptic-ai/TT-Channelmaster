@@ -11,6 +11,7 @@ import re
 import pytest
 
 from channelmaster.config import load_config
+from channelmaster.extension_bundle import collect_extension_paths
 
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -20,6 +21,7 @@ _SERVER_PY = os.path.join(_REPO_ROOT, 'toptic_mcp', 'server.py')
 # The templates the repository ships (the ones .gitignore keeps tracked).
 EXAMPLE_CONFIGS = (
     'development-team',
+    'extensions-example',
     'minimal',
     'report-bot',
     'research-bot',
@@ -109,6 +111,14 @@ def test_example_roles_mention_only_existing_mcp_tools(name, deploy_env):
                 mentioned.update(group for group in match.groups() if group)
         unknown = mentioned - tools - _NON_TOOL_WORDS
         assert not unknown, (role_name, sorted(unknown))
+
+
+def test_extensions_example_packs_and_loads(deploy_env):
+    """The template that shows skills, plugins and an MCP server ships exactly
+    those, and its MCP server lies in the always-shipped mcp/ folder."""
+    config = load_config(os.path.join(_CONFIGS_DIR, 'extensions-example', 'channelmaster.yaml'))
+    paths = collect_extension_paths(config, os.path.join(_CONFIGS_DIR, 'extensions-example'))
+    assert paths == ['mcp', 'plugins/standup', 'skills/handoff-note']
 
 
 @pytest.mark.parametrize('readme', ['README.md', os.path.join('configs', 'README.md')])

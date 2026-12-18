@@ -146,7 +146,7 @@ bash deploy/docker.sh configs/minimal
 bash deploy/k8s.sh configs/development-team
 ```
 
-Six config templates are included:
+Seven config templates are included:
 
 | Template | Roles | Mode | Use case |
 |---|---|---|---|
@@ -156,10 +156,63 @@ Six config templates are included:
 | `configs/research-bot/`     | researcher | channels | Always-on Q&A assistant, streamed to the Agent Console |
 | `configs/report-bot/`       | reporter | on_demand | Scheduled status reports |
 | `configs/security-bot/`     | auditor | on_demand | Weekly read-only security audit of a repo |
+| `configs/extensions-example/` | assistant | channels | An extra MCP server, a skill and a plugin in one role |
 
 Copy one to `configs/<your-name>/` before editing; only the templates are tracked by git.
 
 See [configs/README.md](configs/README.md) for the full configuration reference.
+
+## Using only the toptic.ai MCP server
+
+You don't need channelmaster to give an assistant access to toptic.ai. The `toptic` MCP server in this
+repository (`toptic_mcp/server.py`) is a stand-alone program: Claude Desktop, Claude Code or any other MCP
+client can start it and gets the toptic.ai tools (topics, documents, projects and tasks, messages, search, ...)
+as the account your token belongs to. What you don't get is what channelmaster adds on top: no events
+pushed into the session, no heartbeats, no agent lifecycle. The assistant acts when you talk to it.
+
+You need a toptic.ai account and an API token (`tt_live_...`) with the scopes you want the assistant to
+have. The tools can only do what the token allows.
+
+1. Get the code and its two dependencies (Python 3.10 or newer):
+
+   ```bash
+   git clone https://github.com/toptic-ai/TT-Channelmaster.git
+   cd TT-Channelmaster
+   python3 -m venv .venv
+   .venv/bin/pip install 'mcp<2' httpx
+   ```
+
+2. Add the server to your client. In Claude Desktop, open Settings > Developer > Edit Config
+   (`claude_desktop_config.json`) and add, with absolute paths:
+
+   ```json
+   {
+     "mcpServers": {
+       "toptic": {
+         "command": "/path/to/TT-Channelmaster/.venv/bin/python",
+         "args": ["/path/to/TT-Channelmaster/toptic_mcp/server.py"],
+         "env": {
+           "TOPTIC_API_URL": "https://toptic.ai/api/v1",
+           "TOPTIC_TOKEN": "tt_live_..."
+         }
+       }
+     }
+   }
+   ```
+
+   In Claude Code the same thing is one command:
+
+   ```bash
+   claude mcp add toptic -e TOPTIC_API_URL=https://toptic.ai/api/v1 -e TOPTIC_TOKEN=tt_live_... \
+     -- /path/to/TT-Channelmaster/.venv/bin/python /path/to/TT-Channelmaster/toptic_mcp/server.py
+   ```
+
+3. Restart the client. Ask it to list your toptic.ai notifications: if the `toptic` tools show up and answer,
+   it works. The server starts without a token, but every tool then answers `TOPTIC_TOKEN env var is required`.
+
+`TOPTIC_API_URL` is the API of your toptic.ai server and defaults to `https://toptic.ai/api/v1`. Set
+`TOPTIC_DOCUMENTS_DIR` to the folder `sync_documents` should use (default: a `documents` folder in the
+client's working directory). Keep the token out of files you share: it is the account.
 
 ## Deployment
 
@@ -229,6 +282,21 @@ entrypoint applies them:
 | `CHANNELMASTER_GIT_USER_EMAIL` | `agent@toptic.ai` |
 
 ## Upgrading
+
+**To 0.4.0: extension files are checked at deploy and reach the pod on k3s.** Redeploy
+with `ttcm docker <config>` or `ttcm k8s <config>`. What changes for the `skills`, `plugins`
+and `mcp_servers` of your roles (details under "How the files reach the agent" in
+[configs/README.md](configs/README.md#how-the-files-reach-the-agent)):
+
+- A relative skill or plugin path that is missing or leaves the config folder now stops the
+  deploy, on both backends. So does a relative MCP server argument below `mcp/` that is
+  missing, or one that leaves the config folder.
+- Relative MCP script paths, such as `mcp/deploy.py`, are resolved against the config folder.
+- A role with a missing skill or plugin logs an error at start and installs none of its
+  skills or plugins on that start.
+- Channelmaster now removes skills and plugins you drop from a role. Copies installed by an
+  older version are not on its record and stay in the workdir until you remove them by hand.
+- On k3s, skills, plugins and MCP scripts from the config folder now reach the pod.
 
 **To 0.3.2: pull and redeploy; check the bus directory's owner if you set `socket_dir`.** Startup now
 refuses a bus directory (`socket_dir`, else `/run/channelmaster` or `/tmp/channelmaster-<uid>`) that is
@@ -393,6 +461,7 @@ configs/                deployment configs (folder per environment)
   research-bot/         always-on Q&A assistant
   report-bot/           scheduled reporter (on_demand)
   security-bot/         weekly security audit (on_demand)
+  extensions-example/   one role with an MCP server, a skill and a plugin
 
 deploy/                 deploy scripts
   common.sh             shared functions (banner, tokens, SSH, identity, build)
@@ -400,7 +469,7 @@ deploy/                 deploy scripts
   k8s.sh                Kubernetes (k3s) deploy
 
 k8s/                    Kubernetes manifests (base + overlays)
-docker/                 Dockerfile, docker-compose.yml, entrypoint.sh
+docker/                 Dockerfile, docker-compose.yml, entrypoint.sh, extensions.sh
 tests/                  test suite
 
 BRANDING                ASCII logo + metadata shown in deploy scripts and container startup

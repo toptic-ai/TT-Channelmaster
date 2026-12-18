@@ -6,7 +6,7 @@
 #   bash deploy/docker.sh configs/development-team
 #
 # What it does:
-#   1. Reads your config folder
+#   1. Reads your config folder and checks its extension files
 #   2. Collects API tokens (from env or interactively)
 #   3. Verifies each token against TT (GET /me/)
 #   4. Sets up SSH keys if repos are configured
@@ -26,6 +26,15 @@ info "Target: ${B}Docker Compose${D}"
 
 select_config "${1:-}"
 parse_config "$CONFIG_FILE"
+
+# Docker mounts the config folder as it is; check here, before the tokens are
+# collected, the image is built or the container starts, that every skill,
+# plugin and MCP file the roles list is in it. Only the path rules both
+# backends share apply: what the mount serves as it is (links, special files,
+# a large tree) is left alone.
+step "Extension Files"
+check_extensions "$CONFIG_DIR" || exit 1
+
 resolve_profile
 collect_tokens_from_env
 verify_agent_identity

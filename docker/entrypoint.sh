@@ -26,6 +26,14 @@ if [ -d /tmp/.ssh-keys ]; then
     chown -R claude:claude /home/claude/.ssh
 fi
 
+# Extension files. On k3s the skills, plugins and MCP scripts the roles list
+# arrive as an archive in an optional ConfigMap and are unpacked into the
+# config folder, where docker's bind mount already has them.
+EXTENSIONS_MOUNT=/tmp/.config-extensions
+CONFIG_ROOT=/app/config
+source "$(dirname "${BASH_SOURCE[0]}")/extensions.sh"
+unpack_config_extensions "$EXTENSIONS_MOUNT" "$CONFIG_ROOT"
+
 # Git identity for the agents' commits. Set CHANNELMASTER_GIT_USER_NAME /
 # CHANNELMASTER_GIT_USER_EMAIL in the deploying shell (deploy/docker.sh and
 # deploy/k8s.sh pass them into the container) to commit under your own name.
@@ -128,5 +136,5 @@ export HOME=/home/claude
 if [ $# -gt 0 ]; then
     exec gosu claude "$@"
 else
-    exec gosu claude python -m channelmaster.main --config /app/config/channelmaster.yaml
+    exec gosu claude python -m channelmaster.main --config "${CONFIG_ROOT}/channelmaster.yaml"
 fi

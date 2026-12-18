@@ -17,7 +17,7 @@
 # `project_dir: /absolute/path` to the role and run
 # `ttcm docker configs/solo-developer --mount /absolute/path` (Docker only).
 #
-# To adapt it, copy the folder to configs/<your-name>/ (only the six
+# To adapt it, copy the folder to configs/<your-name>/ (only the seven
 # templates are tracked by git) and point `repos` at your repository.
 
 # The two MCP servers every session gets, as paths inside the container (these
