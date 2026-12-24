@@ -33,19 +33,20 @@ def _msg(text, author='alice'):
 # classify_event
 
 
+def _msg_with_mentions(text, mentions, author='alice'):
+    """A message as toptic.ai sends it: with the usernames it found mentioned."""
+    return _evt('message', message=text, author_information={'username': author}, mentions=mentions)
+
+
 def test_classify_mention_is_urgent():
-    classification = classify_event('tt-manager', _msg('hey @tt-manager look at this'))
+    classification = classify_event('tt-manager', _msg_with_mentions('hey @tt-manager look at this',
+                                                                     mentions=['tt-manager']))
     assert classification.urgency == Urgency.URGENT
     assert classification.event_type == 'mention'
 
 
-def _msg_with_mentions(text, mentions, author='alice'):
-    """A message from a toptic.ai that decides mentions itself (TT task 156)."""
-    return _evt('message', message=text, author_information={'username': author}, mentions=mentions)
-
-
 def test_the_servers_mentions_decide_when_present():
-    # The old text rule would call both of these a mention of tt-manager; the server knows better
+    # Both texts contain '@tt-manager', but as part of a longer name or an address
     for text in ('@tt-manager2 only', 'mail x@tt-manager.example.com'):
         classification = classify_event('tt-manager', _msg_with_mentions(text, mentions=[]))
         assert classification.event_type == 'message', text
@@ -59,11 +60,12 @@ def test_a_mention_the_server_found_is_urgent_whatever_the_case():
     assert classification.event_type == 'mention'
 
 
-def test_without_mentions_an_older_server_gets_the_old_rule():
-    # TODO: remove with the fallback in event_router.is_mention (TT task 156)
-    assert classify_event('tt-manager', _msg('hey @tt-manager look')).event_type == 'mention'
-    assert classify_event('tt-manager', _msg('@tt-manager2 only')).event_type == 'mention'
-    assert classify_event('tt-manager', _msg('nothing for you')).event_type == 'message'
+def test_without_mentions_the_text_alone_is_no_mention():
+    """The text is never searched for the name: a message without `mentions` mentions nobody."""
+    assert classify_event('tt-manager', _msg('hey @tt-manager look')).event_type == 'message'
+    malformed = _evt('message', message='hey @tt-manager look', author_information={'username': 'alice'},
+                     mentions='tt-manager')
+    assert classify_event('tt-manager', malformed).event_type == 'message'
 
 
 def test_classify_message_is_high():
