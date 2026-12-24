@@ -351,3 +351,63 @@ def test_k8s_overlay_of_a_config_without_repos_ships_empty_ssh_files(k8s_deploy)
     assert result.returncode == 0, result.stdout[-1500:] + result.stderr
     assert (overlay / 'known_hosts').read_text() == ''
     assert (overlay / 'ssh_config').read_text() == ''
+
+
+# ── Docker redeploy: the container must run the image just built ─────────────
+
+BUILT_IMAGE_ID = 'sha256:' + 'a' * 64
+OLD_IMAGE_ID = 'sha256:' + 'b' * 64
+CONTAINER_ID = 'c0ffee'
+
+
+def _fake_docker(bin_dir, running_image_id, container_id=CONTAINER_ID):
+    """docker knows one built image and one container of the compose service."""
+    _stand_in(bin_dir, 'docker', f'''
+        case "$1 $2" in
+            "image inspect") echo "{BUILT_IMAGE_ID}" ;;
+            "compose ps") echo "{container_id}" ;;
+            "inspect {CONTAINER_ID}") echo "{running_image_id}" ;;
+            *) exit 1 ;;
+        esac
+    ''')
+
+
+def _verify(bin_dir):
+    return _run('verify_container_runs_image tt-channelmaster:latest channelmaster', bin_dir)
+
+
+def test_verify_container_passes_when_it_runs_the_built_image(bin_dir):
+    _fake_docker(bin_dir, BUILT_IMAGE_ID)
+    result = _verify(bin_dir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ['compose', 'ps', '-q', 'channelmaster'] in [call['argv'] for call in _calls(bin_dir, 'docker')]
+
+
+def test_verify_container_fails_loudly_when_the_old_image_still_runs(bin_dir):
+    """Task 127: the redeploy built 0.2.1 and restarted the 0.2.0 image under "deploy complete"."""
+    _fake_docker(bin_dir, OLD_IMAGE_ID)
+    result = _verify(bin_dir)
+    assert result.returncode == 1
+    assert 'does NOT run the image just built' in result.stdout
+    assert BUILT_IMAGE_ID in result.stdout
+    assert OLD_IMAGE_ID in result.stdout
+
+
+def test_verify_container_fails_when_no_container_came_up(bin_dir):
+    _fake_docker(bin_dir, BUILT_IMAGE_ID, container_id='')
+    result = _verify(bin_dir)
+    assert result.returncode == 1
+    assert "Can't check the deploy" in result.stdout
+
+
+def test_compose_service_uses_the_image_the_deploy_builds_and_checks():
+    """The tag is written in two files; if they drift apart, every redeploy fails its check (or, without the
+    check, runs the old image again)."""
+    with open(os.path.join(_REPO_ROOT, 'docker', 'docker-compose.yml')) as compose_file:
+        service = yaml.safe_load(compose_file)['services']['channelmaster']
+    with open(os.path.join(_REPO_ROOT, 'deploy', 'docker.sh')) as deploy_file:
+        deploy_script = deploy_file.read()
+    assert f'IMAGE_TAG="{service["image"]}"' in deploy_script
+    assert 'build_docker_image "$IMAGE_TAG"' in deploy_script
+    assert 'verify_container_runs_image "$IMAGE_TAG" channelmaster || exit 1' in deploy_script
+    assert 'build' in service

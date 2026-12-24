@@ -682,6 +682,32 @@ build_docker_image() {
     fi
 }
 
+# After `docker compose up`: check that the service's container runs the image
+# that was just built, by image id. "Deploy complete" once came after a
+# redeploy that had restarted the previous image (Compose resolved another
+# tag than the one built), which looked as if the new version changed nothing.
+# Run from the compose file's directory with COMPOSE_PROJECT_NAME set.
+# Returns 1 and says what runs instead when the ids differ or can't be read.
+verify_container_runs_image() {
+    local tag="$1" service="$2"
+    local built_id container running_id
+    built_id=$(docker image inspect "$tag" --format '{{.Id}}' 2>/dev/null || true)
+    container=$(docker compose ps -q "$service" 2>/dev/null || true)
+    if [ -z "$built_id" ] || [ -z "$container" ]; then
+        fail "Can't check the deploy: image ${tag} or the ${service} container was not found"
+        return 1
+    fi
+    running_id=$(docker inspect "$container" --format '{{.Image}}' 2>/dev/null || true)
+    if [ "$running_id" != "$built_id" ]; then
+        fail "The ${service} container does NOT run the image just built"
+        info "built:   ${tag} ${built_id}"
+        info "running: ${running_id:-unknown}"
+        info "The previous code is still running. Check the service's image: in docker/docker-compose.yml"
+        return 1
+    fi
+    ok "Container runs the image just built (${built_id:0:19})"
+}
+
 # ── Extension files ──────────────────────────────────────────────────────────
 
 # On k3s only the resolved channelmaster.yaml reaches the pod, so the files the
