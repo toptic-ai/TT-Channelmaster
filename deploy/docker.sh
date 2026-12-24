@@ -13,6 +13,7 @@
 #   5. Builds the Docker image
 #   6. Generates .env file
 #   7. Runs docker compose up
+#   8. Checks that the container runs the image built in step 5
 
 set -euo pipefail
 
@@ -63,7 +64,9 @@ SSH_DIR="${REPO_ROOT}/docker/ssh"
 mkdir -p "$SSH_DIR"
 setup_ssh_keys "$SSH_DIR"
 
-build_docker_image "tt-channelmaster:latest"
+# Must be the tag the service names under image: in docker/docker-compose.yml
+IMAGE_TAG="tt-channelmaster:latest"
+build_docker_image "$IMAGE_TAG"
 
 # ── Generate .env ────────────────────────────────────────────────────────────
 
@@ -137,6 +140,7 @@ fi
 
 docker compose up -d 2>&1 | while read -r line; do info "$line"; done
 ok "Container started"
+verify_container_runs_image "$IMAGE_TAG" channelmaster || exit 1
 
 # ── Done ─────────────────────────────────────────────────────────────────────
 

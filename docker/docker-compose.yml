@@ -18,6 +18,11 @@
 
 services:
   channelmaster:
+    # The tag `ttcm docker` builds (deploy/common.sh, build_docker_image). Without
+    # it Compose names the image after the project (ttcm-<profile>-channelmaster)
+    # and `up` keeps running the one from the first deploy, whatever was built
+    # since. A bare `docker compose up -d` still builds this tag when it is missing.
+    image: tt-channelmaster:latest
     build:
       context: ..
       dockerfile: docker/Dockerfile
