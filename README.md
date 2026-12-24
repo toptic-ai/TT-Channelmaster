@@ -283,6 +283,34 @@ entrypoint applies them:
 
 ## Upgrading
 
+**To 0.4.1: needs toptic.ai 0.22.0 or newer; a Docker redeploy runs the new image.** Redeploy
+with `ttcm docker <config>` or `ttcm k8s <config>`.
+
+- **toptic.ai 0.22.0 or newer is required.** A message mentions an agent only if toptic.ai's
+  own mentions list says so; channelmaster no longer looks for `@name` in the text. Against an
+  older toptic.ai, which sends no mentions list, no message would count as a mention.
+- **Docker: a redeploy now runs the image it just built.** Before, every `ttcm docker` after
+  the first built the new image and then restarted the old one. The deploy now also checks
+  that the container runs the image just built, and stops with an error instead of
+  "deploy complete" if it does not. On a real host, check once after the first 0.4.1 deploy:
+  1. Deploy over an existing deployment and choose "keep existing data".
+  2. The deploy prints "Container runs the image just built", then the "deploy complete" box.
+  3. `docker compose -p ttcm-<profile> exec channelmaster cat /app/VERSION` prints `0.4.1`,
+     and login and agent memory are still there.
+  4. `docker image inspect tt-channelmaster:latest --format '{{.Id}}'` and
+     `docker inspect <container> --format '{{.Image}}'` print the same id. If they differ for
+     the same image (possible with the containerd image store), the check would stop every
+     deploy: please report it.
+  5. The image of the old deployments, `ttcm-<profile>-channelmaster`, is no longer used and
+     can be removed by hand (`docker image rm ttcm-<profile>-channelmaster`).
+- **Docker: profiles on one host share the image tag** `tt-channelmaster:latest`. Redeploying
+  one profile leaves the running container of another alone, but that one gets the new image
+  the next time it is recreated (`docker compose up`; a plain restart keeps its image).
+- A file where the bus directory should be (`bus.socket_dir`) stops the start with one clear
+  "Refusing to start" line instead of a traceback.
+- MCP task tools: a lane can be given by its slug, task lists can be asked for in brief form,
+  notifications can be filtered by task, and a DM can go to a user ID.
+
 **To 0.4.0: extension files are checked at deploy and reach the pod on k3s.** Redeploy
 with `ttcm docker <config>` or `ttcm k8s <config>`. What changes for the `skills`, `plugins`
 and `mcp_servers` of your roles (details under "How the files reach the agent" in
