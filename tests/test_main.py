@@ -394,3 +394,28 @@ def test_dispatch_skips_entry_with_bad_config_continues_others(hb_setup, caplog)
     assert fired is True
     assert prompt == 'Weekly retro.'
     assert any('config error' in r.message for r in caplog.records)
+
+
+# Startup refuses an unsafe bus directory with one clear line, not a traceback
+
+
+def test_startup_with_a_file_as_bus_directory_refuses_cleanly(tmp_path, monkeypatch, caplog):
+    """A file at bus.socket_dir made os.makedirs raise FileExistsError: exit 1 as wanted, but with a traceback
+    instead of the "Refusing to start" line the symlink and wrong-owner cases give (task 232)."""
+    import logging
+
+    from channelmaster import main as main_module
+    a_file = tmp_path / 'bus'
+    a_file.write_text('not a directory')
+    monkeypatch.setattr(main_module, 'load_config',
+                        lambda path: {'roles': {}, 'tt': {}, 'bus': {'socket_dir': str(a_file)}})
+    monkeypatch.setattr(main_module.sys, 'argv', ['channelmaster', '--config', str(tmp_path / 'channelmaster.yaml')])
+    monkeypatch.setenv('WORKDIR_BASE', str(tmp_path / 'agents'))
+
+    with caplog.at_level(logging.ERROR, logger='channelmaster'):
+        with pytest.raises(SystemExit) as exit_info:
+            main_module.main()
+
+    assert exit_info.value.code == 1
+    assert [r.message for r in caplog.records] == [
+        f"Refusing to start: {a_file} is not a directory of its own (a symlink or a file); remove it"]

@@ -434,6 +434,24 @@ def test_a_symlinked_or_foreign_bus_directory_is_refused(tmp_path, monkeypatch):
         ensure_private_dir(str(theirs))
 
 
+def test_a_file_where_the_bus_directory_should_be_is_refused_with_the_clean_error(tmp_path):
+    """os.makedirs raises FileExistsError there: startup showed a traceback instead of "Refusing to start" (232)."""
+    from channelmaster.channel_bus import UnsafeDirectoryError, ensure_private_dir
+    a_file = tmp_path / 'channelmaster-1000'
+    a_file.write_text('not a directory')
+    with pytest.raises(UnsafeDirectoryError, match='a symlink or a file'):
+        ensure_private_dir(str(a_file))
+    assert a_file.read_text() == 'not a directory'
+
+    dangling = tmp_path / 'dangling'
+    dangling.symlink_to(tmp_path / 'gone', target_is_directory=True)
+    with pytest.raises(UnsafeDirectoryError, match='a symlink or a file'):
+        ensure_private_dir(str(dangling))
+
+    with pytest.raises(UnsafeDirectoryError, match='a part of its path is a file'):
+        ensure_private_dir(str(a_file / 'bus'))
+
+
 def test_a_bus_client_of_another_uid_is_refused_and_one_of_this_uid_served(tmp_path, monkeypatch):
     """The peer's uid comes from the kernel (SO_PEERCRED); here it is made another uid's."""
     from channelmaster import channel_bus
