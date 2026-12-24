@@ -187,7 +187,7 @@ def build_hint(event: dict[str, Any]) -> str:
         if project_id and task_id:
             lines.append(f"Task comments:   list_task_comments(project_id={project_id}, task_id={task_id})")
             lines.append(f"Add comment:     add_task_comment(project_id={project_id}, task_id={task_id}, text=...)")
-            lines.append(f"Move task:       update_project_task(project_id={project_id}, task_id={task_id}, lane=<lane_id>)")
+            lines.append(f"Move task:       update_project_task(project_id={project_id}, task_id={task_id}, lane=<lane ID or slug>)")
         # Left unread on delivery: a handoff counts as seen only once handled
         notification_id = _safe_id(event.get("notification_id"))
         if notification_id:

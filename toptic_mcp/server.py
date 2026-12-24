@@ -139,19 +139,24 @@ def search(query: str, types: list[str] | None = None, limit: int = 20) -> str:
 
 @mcp.tool()
 @_tool
-def list_notifications(type: str | None = None, is_read: bool | None = None, page: int = 1) -> str:
+def list_notifications(type: str | None = None, is_read: bool | None = None, page: int = 1,
+                       task_id: int | None = None) -> str:
     """List notifications with optional filtering.
 
     Args:
         type: Filter by type (message, group, friend_request, topic_post, task, etc.)
         is_read: Filter by read status
         page: Page number
+        task_id: Only the notifications about this task
     """
     params = {"page": page}
     if type is not None:
         params["type"] = type
     if is_read is not None:
         params["is_read"] = str(is_read).lower()
+    if task_id is not None:
+        # The tool's argument is `task_id`, TT's query parameter is `task`.
+        params["task"] = task_id
     return get_client().get("/notifications/", params=params)
 
 
@@ -495,22 +500,37 @@ def get_project(project_id: int) -> str:
     return get_client().get(f"/projects/{project_id}/")
 
 
+def _lane_field(lane: int | str) -> tuple[str, int | str]:
+    """The TT field a lane argument goes into, with its value: `lane` for an ID, `lane_slug` for a slug."""
+    if isinstance(lane, int):
+        return "lane", lane
+    # Some MCP clients send every argument as a string, so "11" is the ID 11, not a slug.
+    if lane.isdecimal():
+        return "lane", int(lane)
+    return "lane_slug", lane
+
+
 @mcp.tool()
 @_tool
-def list_project_tasks(project_id: int, lane: int | None = None, assignee: int | None = None, page: int = 1) -> str:
+def list_project_tasks(project_id: int, lane: int | str | None = None, assignee: int | None = None, page: int = 1,
+                       brief: bool = False) -> str:
     """List tasks in a project kanban board.
 
     Args:
         project_id: The project ID
-        lane: Filter by lane ID (optional)
+        lane: Filter by lane: its ID, or its slug such as "in-progress" (optional)
         assignee: Filter by assignee user ID (optional)
         page: Page number
+        brief: If true, each task comes without its description and other long fields
     """
     params = {"page": page}
     if lane is not None:
-        params["lane"] = lane
+        field, value = _lane_field(lane)
+        params[field] = value
     if assignee is not None:
         params["assignee"] = assignee
+    if brief:
+        params["brief"] = "1"
     return get_client().get(f"/projects/{project_id}/tasks/", params=params)
 
 
@@ -629,7 +649,7 @@ def create_project_task(project_id: int, title: str, description: str = "", prio
 
 @mcp.tool()
 @_tool
-def update_project_task(project_id: int, task_id: int, title: str | None = None, description: str | None = None, priority: str | None = None, lane: int | None = None, assignee: int | None = None, release: int | None = None, milestone: int | None = None) -> str:
+def update_project_task(project_id: int, task_id: int, title: str | None = None, description: str | None = None, priority: str | None = None, lane: int | str | None = None, assignee: int | None = None, release: int | None = None, milestone: int | None = None) -> str:
     """Update a task on the kanban board.
 
     Args:
@@ -638,7 +658,7 @@ def update_project_task(project_id: int, task_id: int, title: str | None = None,
         title: New title (optional)
         description: New description (optional)
         priority: New priority P0-P3 (optional)
-        lane: Move to lane ID (optional)
+        lane: Move to this lane: its ID, or its slug such as "review" (optional)
         assignee: Assign to user ID (optional, use 0 to unassign)
         release: Tag with release ID (optional, use 0 to clear the tag)
         milestone: Tag with milestone ID (optional, use 0 to clear the tag)
@@ -651,7 +671,8 @@ def update_project_task(project_id: int, task_id: int, title: str | None = None,
     if priority is not None:
         payload["priority"] = priority
     if lane is not None:
-        payload["lane"] = lane
+        field, value = _lane_field(lane)
+        payload[field] = value
     if assignee is not None:
         payload["assignee"] = assignee if assignee != 0 else None
     if release is not None:
@@ -829,14 +850,25 @@ def send_group_message(group_id: int, text: str) -> str:
 
 @mcp.tool()
 @_tool
-def send_dm(username: str, text: str) -> str:
-    """Send a direct message to a user by username.
+def send_dm(username: str | None = None, text: str = "", user_id: int | None = None) -> str:
+    """Send a direct message to a user, named by username or by user ID. Specify exactly one of the two.
 
     Args:
         username: Recipient's username
         text: Message text
+        user_id: Recipient's user ID, instead of username
     """
-    return get_client().post("/messages/", data={"username": username, "text": text})
+    # `text` has a default only because it comes after `username`, which existing callers pass first
+    # and which is now optional. It is still required.
+    if (username is None) == (user_id is None):
+        return "Specify exactly one of: username or user_id."
+    if not text:
+        return "text is required."
+    if username is not None:
+        recipient = {"username": username}
+    else:
+        recipient = {"user_id": user_id}
+    return get_client().post("/messages/", data={**recipient, "text": text})
 
 
 # ── Friends ──────────────────────────────────────────────────────────────────

@@ -2235,3 +2235,112 @@ def test_one_sync_downloads_at_most_the_count_cap_and_the_next_takes_the_rest(_s
     monkeypatch.setattr(server, '_last_sync_time', 0.0)
     server.sync_documents('pull')
     assert sorted(p.name for p in (tmp_path / 'documents' / 'own').iterdir()) == ['doc1.md', 'doc2.md', 'doc3.md']
+
+
+# Task API parameters: lane by slug, brief list, notifications by task, DM by user ID
+
+def _server_with_fake_client(monkeypatch):
+    import server  # type: ignore
+    fake_client = MagicMock()
+    fake_client.get.return_value = {'data': []}
+    fake_client.patch.return_value = {'data': {}}
+    fake_client.post.return_value = {'data': {}}
+    monkeypatch.setattr(server, 'get_client', lambda: fake_client)
+    return server, fake_client
+
+
+@pytest.mark.parametrize('lane, expected', [
+    (11, {'lane': 11}),
+    ('in-progress', {'lane_slug': 'in-progress'}),
+    # A client that sends every argument as a string still means the ID.
+    ('11', {'lane': 11}),
+])
+def test_update_project_task_sends_lane_id_or_slug(monkeypatch, lane, expected):
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.update_project_task(project_id=2, task_id=42, lane=lane)
+
+    assert fake_client.patch.call_args.kwargs['data'] == expected
+
+
+@pytest.mark.parametrize('lane, expected', [
+    (11, {'page': 1, 'lane': 11}),
+    ('in-progress', {'page': 1, 'lane_slug': 'in-progress'}),
+    ('11', {'page': 1, 'lane': 11}),
+    (None, {'page': 1}),
+])
+def test_list_project_tasks_filters_by_lane_id_or_slug(monkeypatch, lane, expected):
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.list_project_tasks(project_id=2, lane=lane)
+
+    path, kwargs = fake_client.get.call_args
+    assert path == ('/projects/2/tasks/',)
+    assert kwargs['params'] == expected
+
+
+def test_list_project_tasks_brief_asks_for_the_short_form(monkeypatch):
+    """TT's view only reads `brief=1`; a Python True would go out as "True" and be ignored."""
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.list_project_tasks(project_id=2, brief=True)
+
+    assert fake_client.get.call_args.kwargs['params'] == {'page': 1, 'brief': '1'}
+
+
+def test_list_notifications_filters_by_task(monkeypatch):
+    """The tool's argument is `task_id`, TT's query parameter is `task`."""
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.list_notifications(type='task', task_id=181)
+
+    assert fake_client.get.call_args.kwargs['params'] == {'page': 1, 'type': 'task', 'task': 181}
+
+
+def test_list_notifications_without_task_sends_no_task_filter(monkeypatch):
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.list_notifications(is_read=False)
+
+    assert fake_client.get.call_args.kwargs['params'] == {'page': 1, 'is_read': 'false'}
+
+
+def test_send_dm_by_username_is_unchanged_for_positional_callers(monkeypatch):
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.send_dm(SAMPLE_USERNAME, 'hello')
+
+    path, kwargs = fake_client.post.call_args
+    assert path == ('/messages/',)
+    assert kwargs['data'] == {'username': SAMPLE_USERNAME, 'text': 'hello'}
+
+
+def test_send_dm_by_user_id(monkeypatch):
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    server.send_dm(user_id=14, text='hello')
+
+    assert fake_client.post.call_args.kwargs['data'] == {'user_id': 14, 'text': 'hello'}
+
+
+@pytest.mark.parametrize('recipient', [
+    {},
+    {'username': SAMPLE_USERNAME, 'user_id': 14},
+])
+def test_send_dm_needs_exactly_one_recipient(monkeypatch, recipient):
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    result = server.send_dm(text='hello', **recipient)
+
+    assert 'Specify exactly one of: username or user_id.' in result
+    fake_client.post.assert_not_called()
+
+
+def test_send_dm_without_text_is_refused(monkeypatch):
+    """`text` only has a default because it follows the now-optional `username`."""
+    server, fake_client = _server_with_fake_client(monkeypatch)
+
+    result = server.send_dm(username=SAMPLE_USERNAME)
+
+    assert 'text is required.' in result
+    fake_client.post.assert_not_called()
