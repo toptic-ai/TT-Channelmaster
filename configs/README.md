@@ -250,7 +250,7 @@ sees every event and decides how to respond based on its role instructions.
 `wake_on` only narrows among the events in the table below. What channelmaster does not
 know as an event never reaches an agent, with or without `wake_on`: a type toptic.ai sends
 that is not in the table (for example the automatic title of a topic, or a type added to
-toptic.ai later), a deleted or edited chat message, and anything that can't be read. The first time
+toptic.ai later), a deleted chat message, and anything that can't be read. The first time
 such a type is seen, channelmaster logs it at INFO (`ignoring unknown — type '...'`), so a
 new toptic.ai event that agents should get shows up in the log.
 
@@ -292,6 +292,10 @@ templates do: events wake it, the heartbeat catches anything missed.
 | `task_completed` | Any task moved to done (not sent by toptic.ai yet) | high |
 | `task_any` | Any task event (not sent by toptic.ai yet) | high |
 | `notification` | TT system notification (not sent by toptic.ai yet) | medium |
+
+An edited chat message has no trigger of its own. It reaches the agent only in a DM or when
+the edited text mentions the agent, as a `message_edit` event with the new text, and counts
+under `dm_received` or `mention`. Other edits in a group never reach an agent.
 
 Invalid trigger names are rejected at startup with a helpful error.
 

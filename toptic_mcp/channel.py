@@ -170,6 +170,17 @@ def build_hint(event: dict[str, Any]) -> str:
         if author:
             lines.append(f"DM sender:       send_dm(username=\"{author}\", text=...)")
 
+    elif event_type == "message_edit":
+        # An edit arrives only for a DM or a message that mentions the agent (event_router.classify_event)
+        if message_id:
+            lines.append(f"Edited message:  this text replaces message {message_id} as you got it before")
+        if event.get("chat_kind") == "dm" and author:
+            lines.append(f"Reply:           send_dm(username=\"{author}\", text=...)")
+        if chat_id:
+            lines.append(f"Recent messages: get_group_messages(group_id={chat_id})")
+        if event.get("chat_kind") != "dm" and chat_id:
+            lines.append(f"Reply in group:  send_group_message(group_id={chat_id}, text=...)")
+
     elif event_type in ("topic_post", "post_request"):
         if topic_id:
             lines.append(f"Topic context:   get_topic(topic_id={topic_id}) + list_topic_posts(topic_id={topic_id})")
@@ -477,6 +488,10 @@ with source="tt-channelmaster". Each event has attributes: event_type,
 chat_id, chat_kind, user, user_id, message_id, urgency, ts. Chat and
 topic-post events also carry chat_name, the chat's or topic's name:
 it is for reading only, always reply by chat_id.
+
+An event of the type message_edit is a chat message that was edited
+after you got it: its text replaces what you read for that message_id.
+You get it only for a direct message or a message that mentions you.
 
 The sender reads toptic.ai, not this Claude Code transcript. Anything
 you want them to see must go through the companion `toptic` MCP

@@ -54,11 +54,14 @@ class Classification:
     fields directly — they never re-parse raw.
     """
     urgency: str
-    # 'dm' | 'mention' | 'message' | 'reaction' | 'post_request' | 'topic_post' | 'task' | 'notification', and for
-    # what is never queued (urgency IGNORE): 'message_edit' | 'message_delete' | 'unknown'
+    # 'dm' | 'mention' | 'message' | 'message_edit' | 'reaction' | 'post_request' | 'topic_post' | 'task' |
+    # 'notification', and for what is never queued (urgency IGNORE): 'message_delete' | 'unknown'
     event_type: str
     author: str = ''
     author_type: str = ''  # 'user' | 'agent' | ''
+    # For a 'message_edit' that is queued: what the message is to the agent, 'dm' or 'mention'. wake_on counts
+    # the edit under the trigger of that kind.
+    edit_of: str = ''
     summary: str = ''      # human-readable log line
     body: str = ''         # actual message/event text
     chat_id: str = ''      # group or topic ID for reply routing
@@ -234,6 +237,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
     }
     _CONTENT_TYPE_FALLBACK = {
         'message': 'group',
+        'message_edit': 'group',
         'message_reaction': 'group',
         'topic_post': 'topic',
         'task': 'task',
@@ -245,7 +249,7 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
     else:
         chat_kind = _CONTENT_TYPE_FALLBACK.get(content_type, '')
 
-    if content_type == 'message':
+    if content_type in ('message', 'message_edit'):
         text = content.get('text') or content.get('message') or ''
         mention = is_mention(agent_name, content)
         # Attached docs (from the toptic.ai server's message payload). Empty/missing
@@ -270,6 +274,36 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             documents=documents,
             raw=event_data,
         )
+        if content_type == 'message_edit':
+            # An edit reaches the agent only where the message itself is urgent for it: an edit can add the
+            # mention, or change what the agent was asked in a DM. Every other edit in a group would cost each
+            # agent in it a turn for a text it reads as it is now whenever it looks at the chat.
+            if mention:
+                edit_of = 'mention'
+            elif chat_kind == 'dm':
+                edit_of = 'dm'
+            else:
+                return Classification(
+                    urgency=Urgency.IGNORE,
+                    event_type='message_edit',
+                    author=author,
+                    summary=f"Message {message_id} edited in chat {chat_id}",
+                    chat_id=chat_id,
+                    chat_kind=chat_kind,
+                    message_id=message_id,
+                    raw=event_data,
+                )
+            # When it was edited, not when it was written: two edits of one message are two events
+            common['ts'] = content.get('edited_at') or ts
+            return Classification(
+                urgency=Urgency.URGENT,
+                event_type='message_edit',
+                edit_of=edit_of,
+                author_type=author_type or 'user',
+                summary=f"Edited message {message_id} from {author}: {text[:100]}",
+                body=text,
+                **common,
+            )
         if mention:
             return Classification(
                 urgency=Urgency.URGENT,
@@ -306,18 +340,6 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             event_type='message_delete',
             author=author,
             summary=f"Message {message_id} deleted in chat {chat_id}",
-            chat_id=chat_id,
-            chat_kind=chat_kind,
-            message_id=message_id,
-            raw=event_data,
-        )
-
-    if content_type == 'message_edit':
-        return Classification(
-            urgency=Urgency.IGNORE,
-            event_type='message_edit',
-            author=author,
-            summary=f"Message {message_id} edited in chat {chat_id}",
             chat_id=chat_id,
             chat_kind=chat_kind,
             message_id=message_id,
@@ -512,7 +534,8 @@ def matches_wake_on(classification: Classification, wake_on: Optional[Iterable[s
     wake_on only narrows among the events classify_event names; what it gave IGNORE never matches.
 
     - If wake_on is None or empty, every event matches.
-    - Otherwise, at least one trigger in wake_on must match.
+    - Otherwise, at least one trigger in wake_on must match. An edited message counts as the kind of message it
+      is to the agent (Classification.edit_of): there is no trigger for edits.
     """
     if classification.urgency == Urgency.IGNORE:
         return False
@@ -523,7 +546,7 @@ def matches_wake_on(classification: Classification, wake_on: Optional[Iterable[s
         if rule is None:
             continue
         event_type, predicate = rule
-        if classification.event_type == event_type and predicate(classification):
+        if (classification.edit_of or classification.event_type) == event_type and predicate(classification):
             return True
     return False
 
@@ -618,7 +641,7 @@ class EventRouter:
         self._stopping = False
         # Per-agent ordered dict of (event_type, message_id) → first-seen
         # monotonic timestamp. Used to collapse duplicate deliveries.
-        self._dedup_cache: dict[str, OrderedDict[tuple[str, str], float]] = {
+        self._dedup_cache: dict[str, OrderedDict[tuple, float]] = {
             name: OrderedDict() for name in roles
         }
         # What was reported as "not an event" at INFO already (see _first_report_of); every agent's thread asks
@@ -686,6 +709,9 @@ class EventRouter:
         if not message_id:
             return False
         key = (classification.event_type, message_id)
+        if classification.event_type == 'message_edit':
+            # An edit has the id of its message: a second edit is told apart by when it was made
+            key += (classification.ts,)
         now = time.monotonic()
         cache = self._dedup_cache[agent_name]
 

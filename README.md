@@ -292,7 +292,11 @@ and redeploy; nothing to configure.
   would have for every event type toptic.ai adds. Such a type is now logged once at INFO and
   never queued. If you relied on `unknown` events, there is no replacement: say which event
   you need.
-- **A deleted or edited chat message no longer wakes agents.** Both arrived as `unknown` too.
+- **A deleted chat message no longer wakes agents.** It arrived as `unknown` too.
+- **An edited chat message reaches an agent only in a DM or when it mentions the agent**, as an
+  event of the type `message_edit` with the new text and the id of the message it replaces.
+  Other edits in a group are dropped. Before, every edit arrived as `unknown` without its text.
+  With `wake_on`, such an edit counts under `dm_received` or `mention`.
 - **`wake_on` has one meaning:** it narrows among the events listed in `configs/README.md`.
   Leaving it out means "all of those events", no longer "and anything unknown".
 
