@@ -176,7 +176,7 @@ def test_classify_notification_is_medium():
 def test_classify_malformed_does_not_raise():
     bad = {'type': 'event', 'data': 'not-a-json-string'}
     classification = classify_event('tt-manager', bad)
-    assert classification.urgency == Urgency.LOW
+    assert classification.urgency == Urgency.IGNORE
 
 
 def test_classify_post_request_is_high():
@@ -304,6 +304,7 @@ def test_wake_on_task_action_with_broken_json_returns_false():
     # event_type won't match 'task' anyway. Belt and braces: even if raw.data
     # were broken for a task-typed event, the predicate returns False.
     assert matches_wake_on(classification, ['task_assigned']) is False
+    assert matches_wake_on(classification, None) is False
 
 
 def test_wake_on_message_received_fires_on_human_message():

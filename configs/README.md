@@ -245,7 +245,14 @@ delivered, so list the one that covers the others first.
 ## wake_on triggers
 
 Controls which events reach the agent. If omitted, all events match — the agent
-sees everything and decides how to respond based on its role instructions.
+sees every event and decides how to respond based on its role instructions.
+
+`wake_on` only narrows among the events in the table below. What channelmaster does not
+know as an event never reaches an agent, with or without `wake_on`: a type toptic.ai sends
+that is not in the table (for example the automatic title of a topic, or a type added to
+toptic.ai later), a deleted or edited chat message, and anything that can't be read. The first time
+such a type is seen, channelmaster logs it at INFO (`ignoring unknown — type '...'`), so a
+new toptic.ai event that agents should get shows up in the log.
 
 **Recommended approach:**
 

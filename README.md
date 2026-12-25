@@ -283,6 +283,19 @@ entrypoint applies them:
 
 ## Upgrading
 
+**After 0.4.1 (not released yet): agents are no longer woken by what is not an event.** Pull
+and redeploy; nothing to configure.
+
+- **An event type channelmaster does not know is dropped.** It used to reach the agent as an
+  event of the type `unknown` with the text "(unknown)": a turn in channels mode, a whole run
+  for an on_demand role without `wake_on`. This happened for every automatic topic title and
+  would have for every event type toptic.ai adds. Such a type is now logged once at INFO and
+  never queued. If you relied on `unknown` events, there is no replacement: say which event
+  you need.
+- **A deleted or edited chat message no longer wakes agents.** Both arrived as `unknown` too.
+- **`wake_on` has one meaning:** it narrows among the events listed in `configs/README.md`.
+  Leaving it out means "all of those events", no longer "and anything unknown".
+
 **To 0.4.1: needs toptic.ai 0.22.0 or newer; a Docker redeploy runs the new image.** Redeploy
 with `ttcm docker <config>` or `ttcm k8s <config>`.
 

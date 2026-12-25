@@ -54,7 +54,9 @@ class Classification:
     fields directly — they never re-parse raw.
     """
     urgency: str
-    event_type: str        # 'message' | 'mention' | 'task' | 'notification' | 'reaction' | 'post_request' | 'topic_post' | 'unknown'
+    # 'dm' | 'mention' | 'message' | 'reaction' | 'post_request' | 'topic_post' | 'task' | 'notification', and for
+    # what is never queued (urgency IGNORE): 'message_edit' | 'message_delete' | 'unknown'
+    event_type: str
     author: str = ''
     author_type: str = ''  # 'user' | 'agent' | ''
     summary: str = ''      # human-readable log line
@@ -158,11 +160,27 @@ def describe_shape(event_data) -> str:
     return ', '.join(parts)
 
 
+# How much of a type toptic.ai sent goes into a log line
+UNKNOWN_TYPE_LOG_CHARS = 60
+# How many different things that are not events a process reports at INFO (EventRouter._first_report_of)
+UNKNOWN_REPORTS_AT_MOST = 50
+
+
+def not_an_event(what: str, event_data: dict) -> Classification:
+    """What channelmaster cannot read as one of the events it knows: never queued for an agent, which could do
+    nothing with it. ``what`` says which kind it is, for the log, and carries nothing a user wrote."""
+    return Classification(urgency=Urgency.IGNORE, event_type='unknown', summary=what, raw=event_data)
+
+
 def classify_event(agent_name: str, event_data: dict) -> Classification:
     """Classify a raw WebSocket event into a structured Classification.
 
-    Never raises — unparseable or unknown events become LOW priority with
-    event_type='unknown'.
+    What is an event for an agent is decided here and nowhere else: only the types named below are. Anything
+    else is IGNORE, which nothing queues: an event that can't be read, a type channelmaster does not know
+    (toptic.ai adds one: it reaches agents once it has a branch here) and the types that are known and of no use
+    to an agent. A role's wake_on only narrows among the events (matches_wake_on).
+
+    Never raises.
     """
     data = event_data.get('data', '')
 
@@ -171,22 +189,15 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
         try:
             data = json.loads(data)
         except (json.JSONDecodeError, TypeError):
-            return Classification(
-                urgency=Urgency.LOW,
-                event_type='unknown',
-                summary=f"Unparseable event: {event_data.get('type', '')}",
-                raw=event_data,
-            )
+            return not_an_event('an event whose data is not JSON', event_data)
 
     if not isinstance(data, dict):
-        return Classification(
-            urgency=Urgency.LOW,
-            event_type='unknown',
-            summary=f"Unexpected event shape: {type(data).__name__}",
-            raw=event_data,
-        )
+        return not_an_event(f'an event whose data is a {type(data).__name__}', event_data)
 
     content_type = data.get('type', '')
+    # A type of the wrong shape names no event (and a list would raise where the type is looked up)
+    if not isinstance(content_type, str):
+        return not_an_event(f'an event whose type is a {type(content_type).__name__}', event_data)
     # A payload of the wrong shape is read as empty, not raised on (C3)
     content = data.get('content', {}) or {}
     if not isinstance(content, dict):
@@ -286,6 +297,31 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             summary=f"Message from {author}: {text[:100]}",
             body=text,
             **common,
+        )
+
+    # A deleted message leaves nothing to act on: an agent that reads the chat sees it as it is now
+    if content_type == 'message_delete':
+        return Classification(
+            urgency=Urgency.IGNORE,
+            event_type='message_delete',
+            author=author,
+            summary=f"Message {message_id} deleted in chat {chat_id}",
+            chat_id=chat_id,
+            chat_kind=chat_kind,
+            message_id=message_id,
+            raw=event_data,
+        )
+
+    if content_type == 'message_edit':
+        return Classification(
+            urgency=Urgency.IGNORE,
+            event_type='message_edit',
+            author=author,
+            summary=f"Message {message_id} edited in chat {chat_id}",
+            chat_id=chat_id,
+            chat_kind=chat_kind,
+            message_id=message_id,
+            raw=event_data,
         )
 
     if content_type == 'message_reaction':
@@ -430,18 +466,8 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             raw=event_data,
         )
 
-    return Classification(
-        urgency=Urgency.LOW,
-        event_type='unknown',
-        author=author,
-        summary=f"Event: {content_type}",
-        chat_id=chat_id,
-        chat_kind=chat_kind,
-        message_id=message_id,
-        notification_id=notification_id,
-        ts=ts,
-        raw=event_data,
-    )
+    # Also what toptic.ai sends and no agent can use, such as 'title_update' (a topic got its automatic title)
+    return not_an_event(f'type {one_line(content_type)[:UNKNOWN_TYPE_LOG_CHARS]!r}', event_data)
 
 
 # Map wake_on trigger names → (event_type, extra_predicate)
@@ -483,7 +509,9 @@ _WAKE_ON_RULES = {
 def matches_wake_on(classification: Classification, wake_on: Optional[Iterable[str]]) -> bool:
     """Return True if this event should wake the agent under wake_on filters.
 
-    - If wake_on is None or empty, any non-IGNORE event matches.
+    wake_on only narrows among the events classify_event names; what it gave IGNORE never matches.
+
+    - If wake_on is None or empty, every event matches.
     - Otherwise, at least one trigger in wake_on must match.
     """
     if classification.urgency == Urgency.IGNORE:
@@ -593,6 +621,9 @@ class EventRouter:
         self._dedup_cache: dict[str, OrderedDict[tuple[str, str], float]] = {
             name: OrderedDict() for name in roles
         }
+        # What was reported as "not an event" at INFO already (see _first_report_of); every agent's thread asks
+        self._reported_unknown: set[str] = set()
+        self._reported_unknown_lock = threading.Lock()
         # When each agent's last authenticated connection was last known to
         # be alive; set from the first disconnect on, so the first connect
         # queues no catch-up.
@@ -633,6 +664,16 @@ class EventRouter:
         queue.push(make_catch_up_classification(agent_name, since, until))
         self._catch_up_since[agent_name] = since
         logger.info(f"WS [{agent_name}]: reconnected — queued a catch-up for the gap since {since.isoformat()}")
+
+    def _first_report_of(self, what: str) -> bool:
+        """Whether ``what`` (the summary of something that is not an event) is reported for the first time in
+        this process. A server that sends ever new types is reported UNKNOWN_REPORTS_AT_MOST times, then no more:
+        neither the INFO log nor this set grows without end."""
+        with self._reported_unknown_lock:
+            if what in self._reported_unknown or len(self._reported_unknown) >= UNKNOWN_REPORTS_AT_MOST:
+                return False
+            self._reported_unknown.add(what)
+            return True
 
     def _is_duplicate(self, agent_name: str, classification: Classification) -> bool:
         """Return True if this event was seen recently for this agent.
@@ -809,10 +850,12 @@ class EventRouter:
             # every chunk and a heartbeat snapshot every few seconds, which
             # would flood the INFO log.
             if classification.urgency == Urgency.IGNORE:
-                logger.debug(
-                    f"WS [{agent_name}]: ignoring {classification.event_type} — "
-                    f"{classification.summary}"
-                )
+                level = logging.DEBUG
+                if classification.event_type == 'unknown' and self._first_report_of(classification.summary):
+                    # Once, where an operator sees it: toptic.ai may have added an event agents should get
+                    level = logging.INFO
+                logger.log(level, f"WS [{agent_name}]: ignoring {classification.event_type} — "
+                                  f"{classification.summary}")
                 continue
 
             logger.info(
