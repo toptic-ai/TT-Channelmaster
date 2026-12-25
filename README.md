@@ -293,10 +293,12 @@ and redeploy; nothing to configure.
   never queued. If you relied on `unknown` events, there is no replacement: say which event
   you need.
 - **A deleted chat message no longer wakes agents.** It arrived as `unknown` too.
-- **An edited chat message reaches an agent only in a DM or when it mentions the agent**, as an
-  event of the type `message_edit` with the new text and the id of the message it replaces.
-  Other edits in a group are dropped. Before, every edit arrived as `unknown` without its text.
-  With `wake_on`, such an edit counts under `dm_received` or `mention`.
+- **An edited chat message reaches an agent only from a one-to-one chat or when it mentions the
+  agent**, as an event of the type `message_edit` with the new text and the id of the message it
+  replaces. One-to-one chats are a DM and the owner's own chat with the agent. Other edits in a
+  group are dropped. Before, every edit arrived as `unknown` without its text. With `wake_on`,
+  such an edit counts under the trigger of a new message like it: `mention`, `dm_received`, or
+  `message_received` in the owner's chat with the agent.
 - **Reactions no longer reach agents.** toptic.ai's reaction event doesn't say who reacted:
   agents were told "Reaction from" the author of the message, and never got a reaction to a
   message of their own. `reaction_received` stays a valid `wake_on` name and matches nothing

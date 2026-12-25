@@ -1,9 +1,10 @@
-"""An edited chat message reaches an agent only where the message is urgent for it.
+"""An edited chat message reaches an agent only where the message is addressed to it.
 
 toptic.ai publishes an edit as 'message_edit' with the message as it is now. An agent gets it as an event of its
-own type, with the new text and the id of the message it replaces, when the message is a DM or mentions the
-agent: an edit can add the mention, or change what was asked. Any other edit in a group is not queued; the agent
-reads the text as it is now whenever it looks at the chat.
+own type, with the new text and the id of the message it replaces, when the message mentions the agent or the
+chat is one-to-one (a DM, or the owner's own chat with its agent, toptic.ai's group type 'agent'): an edit can
+add the mention, or change what was asked. Any other edit in a group is not queued; the agent reads the text as
+it is now whenever it looks at the chat.
 """
 import json
 
@@ -75,6 +76,28 @@ def test_wake_on_counts_an_edit_under_the_trigger_of_its_kind(group_type, mentio
     assert matches_wake_on(classification, None) is True
 
 
+def test_an_edit_in_the_owners_own_chat_with_the_agent_arrives_as_a_new_message_there_does():
+    # Every direct chat between an owner and their agents is of this kind, not a 'friendship'
+    written = classify_event(AGENT, edit(group_type='agent', content_type='message'))
+    edited = classify_event(AGENT, edit(group_type='agent'))
+
+    assert (written.event_type, written.urgency, written.chat_kind) == ('message', Urgency.HIGH, 'agent')
+    assert (edited.event_type, edited.urgency, edited.chat_kind) == ('message_edit', Urgency.HIGH, 'agent')
+    assert (edited.edit_of, edited.body, edited.message_id) == ('message', 'the new text', '7')
+    assert edited.ts == FIRST_EDIT
+
+
+def test_an_edit_counts_as_the_kind_of_message_it_is_in_every_chat_kind():
+    kinds = {'friendship': 'dm', 'agent': 'message', 'explicit': '', 'project': '', '': ''}
+    for group_type, edit_of in kinds.items():
+        plain = classify_event(AGENT, edit(group_type=group_type))
+        mentioning = classify_event(AGENT, edit(group_type=group_type, mentions=[AGENT]))
+
+        assert plain.edit_of == edit_of, group_type
+        assert (plain.urgency == Urgency.IGNORE) == (edit_of == ''), group_type
+        assert (mentioning.edit_of, mentioning.urgency) == ('mention', Urgency.URGENT), group_type
+
+
 def test_a_message_is_classified_as_before():
     dm = classify_event(AGENT, edit(group_type='friendship', content_type='message'))
     mention = classify_event(AGENT, edit(mentions=[AGENT], content_type='message'))
@@ -132,6 +155,20 @@ def test_the_agents_own_edit_and_a_group_edit_are_not_queued():
     assert queued(events) == []
 
 
+def test_an_edit_in_the_owners_chat_is_queued_and_counts_as_a_message_for_wake_on():
+    events = [edit('asked again', group_type='agent')]
+
+    assert queued(events) == [('message_edit', 'asked again')]
+    assert queued(events, {'wake_on': ['message_received']}) == [('message_edit', 'asked again')]
+    # As a new message in that chat, which is a 'message' and no 'dm' to wake_on
+    assert queued(events, {'wake_on': ['dm_received']}) == []
+    assert queued(events, {'wake_on': ['mention']}) == []
+
+
+def test_a_role_that_wakes_on_messages_gets_no_edit_from_a_group():
+    assert queued([edit('typo fixed')], {'wake_on': ['message_received']}) == []
+
+
 def test_a_role_that_wakes_on_dms_only_gets_the_dm_edit_not_the_mention_edit():
     events = [edit('in the dm', group_type='friendship', pk=1), edit('with a mention', mentions=[AGENT], pk=2)]
 
@@ -158,6 +195,14 @@ def test_an_edit_with_a_mention_in_a_group_names_the_group_reply():
 
     assert 'send_group_message(group_id=40, text=...)' in text
     assert 'send_dm' not in text
+
+
+def test_an_edit_in_the_owners_chat_names_the_reply_into_that_chat():
+    meta, text = tag_of(classify_event(AGENT, edit(group_type='agent')))
+
+    assert (meta['event_type'], meta['urgency'], meta['chat_kind']) == ('message_edit', 'high', 'agent')
+    assert 'this text replaces message 7 as you got it before' in text
+    assert 'send_group_message(group_id=40, text=...)' in text
 
 
 def test_the_channels_instructions_say_what_a_message_edit_is():

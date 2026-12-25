@@ -59,8 +59,9 @@ class Classification:
     event_type: str
     author: str = ''
     author_type: str = ''  # 'user' | 'agent' | ''
-    # For a 'message_edit' that is queued: what the message is to the agent, 'dm' or 'mention'. wake_on counts
-    # the edit under the trigger of that kind.
+    # For a 'message_edit' that is queued: what the message is to the agent, as the event type a new message
+    # like it has ('dm', 'mention', or 'message' in the owner's chat with its agent). wake_on counts the edit
+    # under the trigger of that kind.
     edit_of: str = ''
     summary: str = ''      # human-readable log line
     body: str = ''         # actual message/event text
@@ -165,6 +166,9 @@ def describe_shape(event_data) -> str:
 
 # How much of a type toptic.ai sent goes into a log line
 UNKNOWN_TYPE_LOG_CHARS = 60
+# The chat kinds with one other member, so that every message in them is to the agent: a friend's chat ('dm') and
+# the owner's own chat with its agent ('agent', the kind of every direct chat between an owner and their agents)
+ONE_TO_ONE_CHAT_KINDS = frozenset({'dm', 'agent'})
 # How many different things that are not events a process reports at INFO (EventRouter._first_report_of)
 UNKNOWN_REPORTS_AT_MOST = 50
 
@@ -274,15 +278,23 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             documents=documents,
             raw=event_data,
         )
+        # What the message is to the agent, for a new one and an edited one alike
+        if mention:
+            # Mentions always flag as URGENT regardless of chat_kind
+            message_kind, urgency = 'mention', Urgency.URGENT
+        elif chat_kind == 'dm':
+            # Direct messages are URGENT even without a mention — being spoken to
+            # 1:1 warrants the same response priority as an @-mention in a group.
+            message_kind, urgency = 'dm', Urgency.URGENT
+        else:
+            message_kind, urgency = 'message', Urgency.HIGH
+
         if content_type == 'message_edit':
-            # An edit reaches the agent only where the message itself is urgent for it: an edit can add the
-            # mention, or change what the agent was asked in a DM. Every other edit in a group would cost each
-            # agent in it a turn for a text it reads as it is now whenever it looks at the chat.
-            if mention:
-                edit_of = 'mention'
-            elif chat_kind == 'dm':
-                edit_of = 'dm'
-            else:
+            # An edit reaches the agent only where the message is addressed to it: it mentions the agent, or the
+            # chat has no other reader (ONE_TO_ONE_CHAT_KINDS). An edit can add the mention, or change what the
+            # agent was asked. Every other edit in a group would cost each agent in it a turn for a text it reads
+            # as it is now whenever it looks at the chat.
+            if not mention and chat_kind not in ONE_TO_ONE_CHAT_KINDS:
                 return Classification(
                     urgency=Urgency.IGNORE,
                     event_type='message_edit',
@@ -296,39 +308,32 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             # When it was edited, not when it was written: two edits of one message are two events
             common['ts'] = content.get('edited_at') or ts
             return Classification(
-                urgency=Urgency.URGENT,
+                urgency=urgency,
                 event_type='message_edit',
-                edit_of=edit_of,
+                edit_of=message_kind,
                 author_type=author_type or 'user',
                 summary=f"Edited message {message_id} from {author}: {text[:100]}",
                 body=text,
                 **common,
             )
-        if mention:
+        if message_kind == 'mention':
             return Classification(
-                urgency=Urgency.URGENT,
+                urgency=urgency,
                 event_type='mention',
                 author_type=author_type,
                 summary=f"@mention from {author}: {text[:100]}",
                 body=text,
                 **common,
             )
-        # Direct messages are URGENT even without a mention — being spoken to
-        # 1:1 warrants the same response priority as an @-mention in a group.
-        if chat_kind == 'dm':
-            return Classification(
-                urgency=Urgency.URGENT,
-                event_type='dm',
-                author_type=author_type or 'user',
-                summary=f"DM from {author}: {text[:100]}",
-                body=text,
-                **common,
-            )
+        if message_kind == 'dm':
+            summary = f"DM from {author}: {text[:100]}"
+        else:
+            summary = f"Message from {author}: {text[:100]}"
         return Classification(
-            urgency=Urgency.HIGH,
-            event_type='message',
+            urgency=urgency,
+            event_type=message_kind,
             author_type=author_type or 'user',
-            summary=f"Message from {author}: {text[:100]}",
+            summary=summary,
             body=text,
             **common,
         )

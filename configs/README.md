@@ -293,9 +293,11 @@ templates do: events wake it, the heartbeat catches anything missed.
 | `task_any` | Any task event (not sent by toptic.ai yet) | high |
 | `notification` | TT system notification (not sent by toptic.ai yet) | medium |
 
-An edited chat message has no trigger of its own. It reaches the agent only in a DM or when
-the edited text mentions the agent, as a `message_edit` event with the new text, and counts
-under `dm_received` or `mention`. Other edits in a group never reach an agent.
+An edited chat message has no trigger of its own. It reaches the agent only from a one-to-one
+chat (a DM, or the owner's own chat with the agent) or when the edited text mentions the agent,
+as a `message_edit` event with the new text. It counts under the trigger a new message like it
+has: `mention`, `dm_received` in a DM, `message_received` in the owner's chat with the agent.
+Other edits in a group never reach an agent.
 
 Invalid trigger names are rejected at startup with a helpful error.
 
