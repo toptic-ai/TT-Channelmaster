@@ -46,7 +46,7 @@ Each role in the config gets its own agent session. The session connects to TT v
   with per-event hints naming the relevant reply tools (e.g. `send_dm`, `respond_to_post`)
 
 **Which events arrive today.** toptic.ai's event stream (`/ws/events/`) currently carries chat
-messages (group messages, DMs, mentions, reactions) and topic posts (including post requests).
+messages (group messages, DMs, mentions) and topic posts (including post requests).
 It doesn't carry task changes or notifications yet. So task handoffs reach an agent through a
 heartbeat that checks its notifications (the development-team and solo-developer templates do
 this every 15 minutes), and the `task_*` and `notification` wake_on triggers and the automatic
@@ -297,6 +297,10 @@ and redeploy; nothing to configure.
   event of the type `message_edit` with the new text and the id of the message it replaces.
   Other edits in a group are dropped. Before, every edit arrived as `unknown` without its text.
   With `wake_on`, such an edit counts under `dm_received` or `mention`.
+- **Reactions no longer reach agents.** toptic.ai's reaction event doesn't say who reacted:
+  agents were told "Reaction from" the author of the message, and never got a reaction to a
+  message of their own. `reaction_received` stays a valid `wake_on` name and matches nothing
+  until toptic.ai sends who reacted.
 - **`wake_on` has one meaning:** it narrows among the events listed in `configs/README.md`.
   Leaving it out means "all of those events", no longer "and anything unknown".
 

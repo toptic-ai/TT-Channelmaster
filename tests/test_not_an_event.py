@@ -84,6 +84,22 @@ def test_an_edited_message_is_known_by_its_name_and_not_queued():
     assert SECRET_TEXT not in classification.summary
 
 
+def test_a_reaction_to_the_agents_own_message_or_anybody_elses_is_not_queued_and_not_reported_as_unknown(caplog):
+    # As toptic.ai sends it: the message, under its author, with the reactions in sum
+    own = chat_message('message_reaction', author=AGENT, reactions=[{'emoji': '👍', 'count': 1}])
+    others = chat_message('message_reaction', author='alice', reactions=[{'emoji': '👍', 'count': 1}])
+    with caplog.at_level(logging.INFO, logger='channelmaster.event_router'):
+        _, queue = routed([own, others])
+
+    assert queue.size == 0
+    assert [record for record in caplog.records if 'ignoring' in record.getMessage()] == []
+
+
+def test_a_config_that_names_the_reaction_trigger_still_loads():
+    from channelmaster.config import _VALID_WAKE_ON
+    assert 'reaction_received' in _VALID_WAKE_ON
+
+
 def test_the_events_agents_do_get_are_still_events():
     message = classify_event(AGENT, chat_message('message'))
     task = classify_event(AGENT, envelope('task', action='assigned', task=5, project=2,

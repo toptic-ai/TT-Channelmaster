@@ -284,7 +284,7 @@ templates do: events wake it, the heartbeat catches anything missed.
 | `dm_received` | Direct message (needs TT `group_type` support) | urgent |
 | `mention` | `@agent_name` in a message | urgent |
 | `message_received` | Any message in a group the agent is in | high |
-| `reaction_received` | Emoji reaction on a message | low |
+| `reaction_received` | Emoji reaction on a message (not passed to agents at present: toptic.ai's event doesn't say who reacted) | — |
 | `post_request` | Topic post assigned to agent as responder | high |
 | `task_assigned` | Task assigned to this agent by someone else | high |
 | `task_commented` | Someone else commented on a task assigned to this agent | high |

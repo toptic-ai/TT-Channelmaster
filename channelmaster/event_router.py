@@ -54,8 +54,8 @@ class Classification:
     fields directly — they never re-parse raw.
     """
     urgency: str
-    # 'dm' | 'mention' | 'message' | 'message_edit' | 'reaction' | 'post_request' | 'topic_post' | 'task' |
-    # 'notification', and for what is never queued (urgency IGNORE): 'message_delete' | 'unknown'
+    # 'dm' | 'mention' | 'message' | 'message_edit' | 'post_request' | 'topic_post' | 'task' | 'notification',
+    # and for what is never queued (urgency IGNORE): 'reaction' | 'message_delete' | 'unknown'
     event_type: str
     author: str = ''
     author_type: str = ''  # 'user' | 'agent' | ''
@@ -346,10 +346,14 @@ def classify_event(agent_name: str, event_data: dict) -> Classification:
             raw=event_data,
         )
 
+    # Not queued: toptic.ai's reaction event is the message with its author and its reactions in sum, so it says
+    # neither who reacted nor with what. An agent was told "Reaction from <the message's author>", and a reaction
+    # to its own message, the one it might care about, was dropped as its own event. Until the event names who
+    # reacted there is nothing to tell an agent.
     if content_type == 'message_reaction':
         emoji = content.get('emoji', '') or content.get('reaction', '') or ''
         return Classification(
-            urgency=Urgency.LOW,
+            urgency=Urgency.IGNORE,
             event_type='reaction',
             author=author,
             summary=f"Reaction {emoji} from {author}" if emoji else f"Reaction from {author}",

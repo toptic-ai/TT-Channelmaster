@@ -148,15 +148,14 @@ def test_classify_agent_group_sets_agent_chat_kind():
     assert classification.chat_kind == 'agent'
 
 
-def test_classify_reaction_is_low():
-    # Reactions are visible to agents at LOW urgency.
+def test_a_reaction_is_not_queued():
+    # toptic.ai's reaction event does not say who reacted (it carries the message and its author)
     classification = classify_event('tt-manager',
                                     _evt('message_reaction',
                                          emoji='👍',
                                          author_information={'username': SAMPLE_USERNAME}))
-    assert classification.urgency == Urgency.LOW
+    assert classification.urgency == Urgency.IGNORE
     assert classification.event_type == 'reaction'
-    assert '👍' in classification.summary
 
 
 def test_classify_task_is_high():
@@ -318,16 +317,14 @@ def test_wake_on_empty_list_matches_everything_non_ignore():
     assert matches_wake_on(classification, []) is True
 
 
-def test_wake_on_reaction_received():
+def test_wake_on_reaction_received_matches_nothing_while_reactions_are_not_queued():
     classification = classify_event('tt-manager',
                                     _evt('message_reaction',
                                          emoji='👍',
                                          author_information={'username': SAMPLE_USERNAME}))
-    assert matches_wake_on(classification, ['reaction_received']) is True
-    # Without reaction_received in wake_on, LOW events still match empty/None filters.
-    assert matches_wake_on(classification, None) is True
-    # But if wake_on is set to something else, reactions don't match.
-    assert matches_wake_on(classification, ['task_assigned']) is False
+    # The trigger stays a valid name, so a config that lists it still loads
+    assert matches_wake_on(classification, ['reaction_received']) is False
+    assert matches_wake_on(classification, None) is False
 
 
 def test_wake_on_post_request():
